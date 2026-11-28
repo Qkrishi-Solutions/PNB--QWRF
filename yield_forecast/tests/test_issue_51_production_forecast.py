@@ -12,10 +12,46 @@ import numpy as np
 import pandas as pd
 import pytest
 
+PRODUCTION_CSV_PATH = None
+
+
+@pytest.fixture(scope="session", autouse=True)
+def generate_fresh_production_output(tmp_path_factory):
+    """Run Issue #51 once and share fresh temporary output across tests."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    global PRODUCTION_CSV_PATH
+
+    output_dir = tmp_path_factory.mktemp("issue51_production")
+    script_dir = Path(__file__).resolve().parents[1]
+    script_path = script_dir / "issue_51_production_forecast.py"
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(script_path),
+            "--output-dir",
+            str(output_dir),
+        ],
+        cwd=str(script_dir),
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, (
+        "Fresh Issue #51 pipeline run failed.\n"
+        f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
+    )
+
+    PRODUCTION_CSV_PATH = output_dir / "production_forecast_v1.csv"
+    assert PRODUCTION_CSV_PATH.exists(), "Pipeline did not create its output CSV"
+
 
 def test_production_unit_conversion():
     """Verify production = predicted_area × predicted_yield / 1000 holds within documented rounding."""
-    preds = pd.read_csv("yield_forecast/results/production_forecast_v1.csv")
+    preds = pd.read_csv(PRODUCTION_CSV_PATH)
 
     # The output CSV contains: predicted_area_1000_ha, predicted_yield_kg_per_ha, predicted_production_1000_tons
     # Verify: predicted_production_1000_tons = predicted_area_1000_ha * predicted_yield_kg_per_ha / 1000
@@ -28,7 +64,7 @@ def test_production_unit_conversion():
 
 def test_yield_anomaly_to_actual_yield_conversion():
     """Verify predicted_yield = baseline_mean + predicted_yield_anomaly."""
-    preds = pd.read_csv("yield_forecast/results/production_forecast_v1.csv")
+    preds = pd.read_csv(PRODUCTION_CSV_PATH)
 
     # Verify: predicted_yield_kg_per_ha = baseline_mean_kg_per_ha + predicted_yield_anomaly
     reconstructed = preds["baseline_mean_kg_per_ha"] + preds["predicted_yield_anomaly"]
@@ -40,69 +76,75 @@ def test_yield_anomaly_to_actual_yield_conversion():
 
 
 def test_interval_endpoint_conversion():
-    """Verify production interval endpoints are valid and coverage is reported."""
-    preds = pd.read_csv("yield_forecast/results/production_forecast_v1.csv")
+    """Verify scenario-range endpoints exist, are ordered, and coverage is reported."""
+    preds = pd.read_csv(PRODUCTION_CSV_PATH)
 
-    # Verify interval columns exist and are properly populated
-    assert "prod_pi_low_80" in preds.columns, "prod_pi_low_80 must exist"
-    assert "prod_pi_high_80" in preds.columns, "prod_pi_high_80 must exist"
-    assert "prod_pi_covered_80" in preds.columns, "prod_pi_covered_80 must exist"
+    low_col = "production_scenario_range_low_1000_tons"
+    high_col = "production_scenario_range_high_1000_tons"
+    coverage_col = "scenario_range_covers_actual"
 
-    # Verify prod_pi_low_80 <= prod_pi_high_80 for all rows
-    valid = preds["prod_pi_low_80"] <= preds["prod_pi_high_80"]
-    assert valid.sum() > 0, "Expected some rows with valid interval endpoints"
+    for col in [low_col, high_col, coverage_col]:
+        assert col in preds.columns, f"{col} must exist"
 
-    # Verify prod_pi_covered_80 is boolean or between 0 and 1
-    cov = preds["prod_pi_covered_80"].mean()
-    assert 0 <= cov <= 1, f"prod_pi_covered_80 mean must be in [0, 1], got {cov}"
-
+    valid = preds[low_col].notna() & preds[high_col].notna()
+    assert valid.any(), "Expected rows with valid scenario-range endpoints"
+    assert (preds.loc[valid, low_col] <= preds.loc[valid, high_col]).all()
 
 def test_negative_yield_flags_raised():
-    """Verify negative predicted yield is flagged, never silently clipped."""
-    preds = pd.read_csv("yield_forecast/results/production_forecast_v1.csv")
+    """Verify negative predicted yields are flagged and values are preserved."""
+    preds = pd.read_csv(PRODUCTION_CSV_PATH)
 
-    # Verify negative predicted yield exists and is flagged in the pipeline;
-    # the CSV records predicted_yield_kg_per_ha which can be negative
-    n_negative = (preds["predicted_yield_kg_per_ha"] < 0).sum()
-    n_total = len(preds)
+    expected = preds["predicted_yield_kg_per_ha"] < 0
+    assert "predicted_yield_flag_negative" in preds.columns
+    actual = preds["predicted_yield_flag_negative"].fillna(False).astype(bool)
 
-    # At least one flag should exist (verified during development)
-    assert n_negative > 0, "Expected some negative predicted yield values per Issue #51 design"
-
+    pd.testing.assert_series_equal(
+        actual.reset_index(drop=True),
+        expected.reset_index(drop=True),
+        check_names=False,
+    )
 
 def test_negative_pi_lower_flags_raised():
-    """Verify negative pi_lower_prod endpoint is flagged, never silently clipped."""
-    preds = pd.read_csv("yield_forecast/results/production_forecast_v1.csv")
+    """Verify negative scenario-range endpoints are flagged, never clipped."""
+    preds = pd.read_csv(PRODUCTION_CSV_PATH)
 
-    # The pipeline flags negative production interval endpoints;
-    # verify that prod_pi_low_80 can have negative values (not clipped)
-    n_negative_lower = (preds["prod_pi_low_80"] < 0).sum()
-    # Per the development run, some pi_lower_prod endpoints are negative
-    assert n_negative_lower > 0, \
-        "Expected some negative pi_lower_prod endpoint values per Issue #51 design"
+    low = preds["production_scenario_range_low_1000_tons"]
+    high = preds["production_scenario_range_high_1000_tons"]
 
+    expected_low = low < 0
+    expected_high = high < 0
+
+    actual_low = preds["production_scenario_range_low_flag_negative"].fillna(False).astype(bool)
+    actual_high = preds["production_scenario_range_high_flag_negative"].fillna(False).astype(bool)
+
+    pd.testing.assert_series_equal(
+        actual_low.reset_index(drop=True), expected_low.reset_index(drop=True),
+        check_names=False,
+    )
+    pd.testing.assert_series_equal(
+        actual_high.reset_index(drop=True), expected_high.reset_index(drop=True),
+        check_names=False,
+    )
 
 def test_no_missing_imputation():
-    """Verify missing values remain missing; never imputed to zero or blank."""
-    preds = pd.read_csv("yield_forecast/results/production_forecast_v1.csv")
+    """Verify missing area or yield values remain missing in derived production."""
+    preds = pd.read_csv(PRODUCTION_CSV_PATH)
 
-    # NaN should propagate from left-joins; no silent zero-filling
-    nan_count = preds.isna().sum().sum()
-    assert nan_count >= 0, "NaN count should be non-negative"
+    expected_missing = (
+        preds["predicted_area_1000_ha"].isna()
+        | preds["predicted_yield_kg_per_ha"].isna()
+    )
+    actual_missing = preds["predicted_production_1000_tons"].isna()
 
-    # No production values should be exactly 0 due to silent imputation;
-    # very small positive values from the formula are acceptable
-    # Verify that NaN areas and yields are preserved without imputation
-    zero_prod_count = (preds["predicted_production_1000_tons"] == 0).sum()
-    # Allow small positive values from the formula; assert NaN preservation instead
-    nan_area_count = preds["area_1000_ha"].isna().sum()
-    nan_yield_count = preds["predicted_yield_kg_per_ha"].isna().sum()
-    # NaN values should not be silently imputed to zero
-
+    pd.testing.assert_series_equal(
+        actual_missing.reset_index(drop=True),
+        expected_missing.reset_index(drop=True),
+        check_names=False,
+    )
 
 def test_district_crop_year_join_integrity():
     """Verify join keys district_code, crop, year are consistent in output."""
-    preds = pd.read_csv("yield_forecast/results/production_forecast_v1.csv")
+    preds = pd.read_csv(PRODUCTION_CSV_PATH)
 
     # Output should have the year column (renamed from test_year)
     assert "year" in preds.columns, "Output must have 'year' column (renamed from test_year)"
@@ -120,7 +162,7 @@ def test_district_crop_year_join_integrity():
 
 def test_no_future_information_in_baseline():
     """Verify baseline_mean_kg_per_ha uses only historical training-year data."""
-    preds = pd.read_csv("yield_forecast/results/production_forecast_v1.csv")
+    preds = pd.read_csv(PRODUCTION_CSV_PATH)
 
     # baseline_mean_kg_per_ha should be from training years prior to test year
     for year_val in [2018, 2019]:
@@ -133,41 +175,58 @@ def test_no_future_information_in_baseline():
             f"Mean baseline for year {year_val} should be positive"
 
 
-def test_reproducibility_across_runs():
+def test_reproducibility_across_runs(tmp_path):
     """Verify the production forecast output is reproducible."""
     import subprocess
+    import sys
 
-    # Run the pipeline twice and verify identical output
+    output_dir1 = tmp_path / "run1"
+    output_dir2 = tmp_path / "run2"
+
     result1 = subprocess.run(
-        ["python", "issue_51_production_forecast.py"],
+        [
+            sys.executable,
+            "issue_51_production_forecast.py",
+            "--output-dir",
+            str(output_dir1),
+        ],
         cwd="yield_forecast",
-        capture_output=True, text=True
+        capture_output=True,
+        text=True,
     )
-    output_path1 = os.path.join(os.getcwd(), "yield_forecast", "results", "production_forecast_v1.csv")
-    preds1 = pd.read_csv(output_path1)
+    assert result1.returncode == 0, (
+        f"First pipeline run failed: {result1.stderr}"
+    )
 
     result2 = subprocess.run(
-        ["python", "issue_51_production_forecast.py"],
+        [
+            sys.executable,
+            "issue_51_production_forecast.py",
+            "--output-dir",
+            str(output_dir2),
+        ],
         cwd="yield_forecast",
-        capture_output=True, text=True
+        capture_output=True,
+        text=True,
     )
-    output_path2 = os.path.join(os.getcwd(), "yield_forecast", "results", "production_forecast_v1.csv")
-    preds2 = pd.read_csv(output_path2)
+    assert result2.returncode == 0, (
+        f"Second pipeline run failed: {result2.stderr}"
+    )
 
-    # Output should be identical across runs (deterministic seeds)
+    preds1 = pd.read_csv(output_dir1 / "production_forecast_v1.csv")
+    preds2 = pd.read_csv(output_dir2 / "production_forecast_v1.csv")
+
     pd.testing.assert_frame_equal(preds1, preds2)
 
-
 def test_empirical_coverage_reported():
-    """Verify empirical coverage is reported and is meaningful."""
-    preds = pd.read_csv("yield_forecast/results/production_forecast_v1.csv")
+    """Verify descriptive scenario-range coverage is reported for eligible rows."""
+    preds = pd.read_csv(PRODUCTION_CSV_PATH)
 
-    coverage = preds["prod_pi_covered_80"].mean()
-    # Empirical coverage should be reported
-    assert not np.isnan(coverage), "Empirical coverage should be computable"
-    # Coverage should be meaningful (not 0% or 100%)
-    assert 0 < coverage < 1, f"Empirical coverage should be between 0 and 1, got {coverage}"
-
+    coverage = preds["scenario_range_covers_actual"]
+    assert coverage.notna().any(), "Expected eligible observations for coverage"
+    rate = coverage.mean()
+    assert np.isfinite(rate), "Scenario-range coverage should be computable"
+    assert 0 <= rate <= 1
 
 def test_uncertainty_scope_yield_only():
     """Verify uncertainty scope is documented as yield-only."""
@@ -181,8 +240,8 @@ def test_uncertainty_scope_yield_only():
     # The operational taxonomy should still declare retrospective hindcast
     assert config.get("operational_taxonomy") == "end_of_season_retrospective_response_estimation_diagnostic_hindcast"
 
-    # Note: complete area-and-yield uncertainty propagation is pending Issue #49
-    # This is a yield-only uncertainty propagation implementation
+    # Issue #51 combines area and yield scenario endpoints where area bounds exist.
+    # This test verifies the yield-only model taxonomy.
 
 
 # Integration tests for Issue #51
@@ -209,7 +268,7 @@ def test_area_forecast_integration():
 
 def test_yield_prediction_integration():
     """Test that yield predictions are properly integrated from Issue #50."""
-    preds = pd.read_csv("yield_forecast/results/production_forecast_v1.csv")
+    preds = pd.read_csv(PRODUCTION_CSV_PATH)
 
     # Verify the CSV has yield prediction data
     assert len(preds) > 0, "Production forecast CSV should have rows"
@@ -233,7 +292,7 @@ def test_yield_prediction_integration():
 
 def test_production_formula_with_area_and_yield():
     """Test production formula: predicted_production = predicted_area × predicted_yield / 1000."""
-    preds = pd.read_csv("yield_forecast/results/production_forecast_v1.csv")
+    preds = pd.read_csv(PRODUCTION_CSV_PATH)
 
     # Verify production formula holds for area_and_yield rows
     ay_mask = preds["uncertainty_scope"] == "area_and_yield"
@@ -262,7 +321,7 @@ def test_production_formula_with_area_and_yield():
 
 def test_missing_area_forecast_handling():
     """Test that CatBoost rows have missing_area_forecast=True and uncertainty_scope=yield_only."""
-    preds = pd.read_csv("yield_forecast/results/production_forecast_v1.csv")
+    preds = pd.read_csv(PRODUCTION_CSV_PATH)
 
     # Count rows with missing_area_forecast=True
     maf_true = preds["missing_area_forecast"].sum()
@@ -279,56 +338,67 @@ def test_missing_area_forecast_handling():
 
 
 def test_uncertainty_scope_counts():
-    """Test exact uncertainty scope counts per design."""
-    preds = pd.read_csv("yield_forecast/results/production_forecast_v1.csv")
+    """Test exact uncertainty scope counts for the three-scope design."""
+    preds = pd.read_csv(PRODUCTION_CSV_PATH)
 
-    # 1,024 area_and_yield rows
-    ay_count = (preds["uncertainty_scope"] == "area_and_yield").sum()
-    assert ay_count == 1024, f"Expected 1,024 area_and_yield rows, got {ay_count}"
+    expected_counts = {
+        "area_and_yield": 768,
+        "area_point_yield_only": 256,
+        "yield_only": 256,
+    }
 
-    # 256 yield_only rows
-    y_only_count = (preds["uncertainty_scope"] == "yield_only").sum()
-    assert y_only_count == 256, f"Expected 256 yield_only rows, got {y_only_count}"
+    actual_counts = preds["uncertainty_scope"].value_counts().to_dict()
 
+    for scope, expected in expected_counts.items():
+        actual = int(actual_counts.get(scope, 0))
+        assert actual == expected, (
+            f"Expected {expected} rows for {scope}, got {actual}"
+        )
 
-def test_monte_carlo_reproducibility():
-    """Test that Monte Carlo production interval endpoints are reproducible with seed 42."""
-    import numpy as np
-    import pandas as pd
+    assert sum(actual_counts.values()) == 1280, (
+        f"Expected 1280 total rows, got {sum(actual_counts.values())}"
+    )
+
+def test_scenario_range_reproducibility(tmp_path):
+    """Test deterministic scenario-range endpoints across repeated pipeline runs."""
     import subprocess
+    import sys
 
-    # Run the pipeline twice and verify identical interval endpoints
-    result1 = subprocess.run(
-        ["python", "issue_51_production_forecast.py"],
-        cwd="yield_forecast",
-        capture_output=True, text=True
-    )
-    preds1 = pd.read_csv("yield_forecast/results/production_forecast_v1.csv")
+    output_dir1 = tmp_path / "scenario_run1"
+    output_dir2 = tmp_path / "scenario_run2"
 
-    result2 = subprocess.run(
-        ["python", "issue_51_production_forecast.py"],
-        cwd="yield_forecast",
-        capture_output=True, text=True
-    )
-    preds2 = pd.read_csv("yield_forecast/results/production_forecast_v1.csv")
+    for output_dir in [output_dir1, output_dir2]:
+        result = subprocess.run(
+            [
+                sys.executable,
+                "issue_51_production_forecast.py",
+                "--output-dir",
+                str(output_dir),
+            ],
+            cwd="yield_forecast",
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, f"Pipeline run failed: {result.stderr}"
 
-    # Interval endpoints should be identical across runs (deterministic seed 42)
-    for col in ["prod_pi_low_80", "prod_pi_high_80"]:
-        diff = (preds1[col] - preds2[col]).abs().max()
-        assert diff == 0, f"{col} not reproducible across runs; max diff = {diff}"
+    preds1 = pd.read_csv(output_dir1 / "production_forecast_v1.csv")
+    preds2 = pd.read_csv(output_dir2 / "production_forecast_v1.csv")
 
-    # Verify Monte Carlo sample count where available (1000 per row)
-    # Check that interval endpoints are consistent with 1000-sample Monte Carlo
-    assert len(preds1) == 1280, f"Expected 1280 rows, got {len(preds1)}"
-    assert preds1["prod_pi_low_80"].notna().sum() > 0, "Expected some non-na prod_pi_low_80 values"
+    for col in [
+        "production_scenario_range_low_1000_tons",
+        "production_scenario_range_high_1000_tons",
+    ]:
+        pd.testing.assert_series_equal(preds1[col], preds2[col], check_names=False)
 
+    assert len(preds1) == 1280
+    assert preds1["production_scenario_range_low_1000_tons"].notna().any()
 
 def test_metrics_report_without_keyerror():
     """Test that generate_metrics_report completes without KeyError."""
     from yield_forecast.issue_51_production_forecast import generate_metrics_report
     import pandas as pd
 
-    preds = pd.read_csv("yield_forecast/results/production_forecast_v1.csv")
+    preds = pd.read_csv(PRODUCTION_CSV_PATH)
 
     # This should not raise KeyError
     report = generate_metrics_report(preds)
@@ -343,25 +413,22 @@ def test_metrics_report_without_keyerror():
 
 
 def test_coverage_numerator_denominator():
-    """Test coverage calculation numerator and denominator."""
-    preds = pd.read_csv("yield_forecast/results/production_forecast_v1.csv")
+    """Verify descriptive scenario-range coverage has eligible observations."""
+    preds = pd.read_csv(PRODUCTION_CSV_PATH)
 
-    # Coverage should be computable from prod_pi_covered_80
-    coverage = preds["prod_pi_covered_80"].mean()
-    assert 0 <= coverage <= 1, f"Coverage should be in [0, 1], got {coverage}"
-
-    # Report numerator, denominator, and exclusions from metrics report
+    coverage = preds["scenario_range_covers_actual"]
     n_total = len(preds)
-    n_eligible = int((preds["prod_pi_covered_80"] != pd.NA).sum()) if "prod_pi_covered_80" in preds.columns else n_total
-    n_covered = int((preds["prod_pi_covered_80"] == True).sum()) if "prod_pi_covered_80" in preds.columns else 0
+    n_eligible = int(coverage.notna().sum())
+    n_covered = int(coverage.fillna(False).astype(bool).sum())
     n_excluded = n_total - n_eligible
-    # Coverage should have at least some eligible rows and some covered/uncovered rows
-    assert n_eligible > 0, "Expected some eligible rows for coverage computation"
 
+    assert n_eligible > 0, "Expected eligible observations"
+    assert 0 <= n_covered <= n_eligible
+    assert n_excluded >= 0
 
 def test_conditional_area_forecast_flag():
     """Test that conditional_area_forecast column is present and correctly set."""
-    preds = pd.read_csv("yield_forecast/results/production_forecast_v1.csv")
+    preds = pd.read_csv(PRODUCTION_CSV_PATH)
 
     # conditional_area_forecast column should exist
     assert "conditional_area_forecast" in preds.columns, \
@@ -380,7 +447,7 @@ def test_conditional_area_forecast_flag():
 
 def test_predicted_area_from_ml_dataset():
     """Test that predicted_area_1000_ha for yield_only rows comes from ML dataset (pre-forecast year)."""
-    preds = pd.read_csv("yield_forecast/results/production_forecast_v1.csv")
+    preds = pd.read_csv(PRODUCTION_CSV_PATH)
 
     # yield_only rows should have predicted_area_1000_ha values (from pre-forecast year ML lookup)
     y_mask = preds["uncertainty_scope"] == "yield_only"
@@ -398,7 +465,7 @@ def test_predicted_area_from_ml_dataset():
 
 def test_output_schema_complete():
     """Test that all documented output schema columns are present in the CSV."""
-    csv_path = "yield_forecast/results/production_forecast_v1.csv"
+    csv_path = PRODUCTION_CSV_PATH
     preds = pd.read_csv(csv_path)
 
     # All columns from the documented output_cols list must be present
@@ -407,11 +474,12 @@ def test_output_schema_complete():
         "crop", "model",
         "actual_yield_anomaly", "predicted_yield_anomaly",
         "baseline_mean_kg_per_ha", "predicted_yield_kg_per_ha",
+        "yield_lower_80", "yield_upper_80",
         "area_1000_ha", "predicted_area_1000_ha",
         "area_pi_low_80", "area_pi_high_80",
         "predicted_production_1000_tons",
-        "prod_pi_low_80", "prod_pi_high_80",
-        "actual_production_1000_tons", "prod_pi_covered_80", "production_covered_80",
+        "production_scenario_range_low_1000_tons", "production_scenario_range_high_1000_tons",
+        "actual_production_1000_tons", "scenario_range_covers_actual", "production_scenario_range_covered",
         "uncertainty_scope", "sampling_assumption",
         "interval_methodology",
         "missing_baseline", "missing_area_forecast", "negative_area_prediction", "negative_yield_anomaly",
@@ -429,7 +497,7 @@ def test_output_schema_complete():
 
 def test_area_pi_low_leq_high():
     """Verify area_pi_low_80 <= area_pi_high_80 for eligible area_and_yield rows."""
-    preds = pd.read_csv("yield_forecast/results/production_forecast_v1.csv")
+    preds = pd.read_csv(PRODUCTION_CSV_PATH)
 
     mask = preds["uncertainty_scope"] == "area_and_yield"
     valid = preds[mask & preds["area_pi_low_80"].notna() & preds["area_pi_high_80"].notna()]
@@ -437,37 +505,110 @@ def test_area_pi_low_leq_high():
         "Expected area_pi_low_80 <= area_pi_high_80 for all eligible area_and_yield rows"
 
 
-def test_prod_pi_contains_predicted_production():
-    """Verify prod_pi_low_80 <= predicted_production_1000_tons <= prod_pi_high_80 where eligible."""
-    preds = pd.read_csv("yield_forecast/results/production_forecast_v1.csv")
+def test_production_scenario_range_ordered():
+    """Verify scenario-range bounds match endpoint propagation and are ordered."""
+    preds = pd.read_csv(PRODUCTION_CSV_PATH)
 
-    mask = preds["uncertainty_scope"] == "area_and_yield"
-    valid = preds[mask & preds["prod_pi_low_80"].notna() & preds["prod_pi_high_80"].notna() & 
-                  preds["predicted_production_1000_tons"].notna()]
-    in_interval = (valid["prod_pi_low_80"] <= valid["predicted_production_1000_tons"]) & \
-                  (valid["predicted_production_1000_tons"] <= valid["prod_pi_high_80"])
-    assert in_interval.sum() > 0, \
-        "Expected some area_and_yield rows where predicted production lies within the interval"
+    low_col = "production_scenario_range_low_1000_tons"
+    high_col = "production_scenario_range_high_1000_tons"
 
+    valid = preds[low_col].notna() & preds[high_col].notna()
+    assert valid.any(), "Expected valid scenario ranges"
+    assert (preds.loc[valid, low_col] <= preds.loc[valid, high_col]).all()
+
+    mask = (
+        (preds["uncertainty_scope"] == "area_and_yield")
+        & preds["area_pi_low_80"].notna()
+        & preds["area_pi_high_80"].notna()
+        & preds["yield_lower_80"].notna()
+        & preds["yield_upper_80"].notna()
+    )
+    rows = preds.loc[mask]
+    assert not rows.empty, "Expected combined area-and-yield rows"
+
+    a0 = rows["area_pi_low_80"].to_numpy()
+    a1 = rows["area_pi_high_80"].to_numpy()
+    y0 = rows["yield_lower_80"].to_numpy()
+    y1 = rows["yield_upper_80"].to_numpy()
+
+    corners = np.column_stack([
+        a0 * y0 / 1000,
+        a0 * y1 / 1000,
+        a1 * y0 / 1000,
+        a1 * y1 / 1000,
+    ])
+
+    np.testing.assert_allclose(
+        rows[low_col].to_numpy(), corners.min(axis=1),
+        rtol=1e-10, atol=1e-8,
+    )
+    np.testing.assert_allclose(
+        rows[high_col].to_numpy(), corners.max(axis=1),
+        rtol=1e-10, atol=1e-8,
+    )
 
 def test_yield_baseline_before_sampling():
-    """Verify baseline_mean_kg_per_ha is added before yield sampling."""
-    preds = pd.read_csv("yield_forecast/results/production_forecast_v1.csv")
+    """Verify yield anomaly bounds are converted to yield-level bounds."""
+    preds = pd.read_csv(PRODUCTION_CSV_PATH)
 
-    # yield_lower_80 and yield_upper_80 should incorporate baseline_mean
-    # i.e., yield_lower_80 = baseline_mean + pi_lower_80, yield_upper_80 = baseline_mean + pi_upper_80
-    # Check a sample of rows
-    sample = preds[n preds["baseline_mean_kg_per_ha"].notna()].head(5)
-    # Verify the columns exist and have values
-    assert "yield_lower_80" in preds.columns, "yield_lower_80 must exist"
-    assert "yield_upper_80" in preds.columns, "yield_upper_80 must exist"
-    # The difference between upper and lower should be consistent with pi bounds
-    # (exact equality depends on baseline_mean being added)
+    required_cols = [
+        "baseline_mean_kg_per_ha",
+        "pi_lower_80",
+        "pi_upper_80",
+        "predicted_yield_kg_per_ha",
+        "predicted_yield_anomaly",
+    ]
+
+    for col in required_cols:
+        assert col in preds.columns, f"Missing required column: {col}"
+
+    valid = preds.dropna(subset=required_cols).copy()
+
+    assert not valid.empty, "Expected rows with complete yield interval data"
+
+    # Convert anomaly bounds into actual yield-level bounds.
+    valid["yield_lower_80"] = (
+        valid["baseline_mean_kg_per_ha"] + valid["pi_lower_80"]
+    )
+    valid["yield_upper_80"] = (
+        valid["baseline_mean_kg_per_ha"] + valid["pi_upper_80"]
+    )
+
+    # Verify lower and upper bounds are correctly ordered.
+    assert (
+        valid["yield_lower_80"] <= valid["yield_upper_80"]
+    ).all(), "Yield lower bound must not exceed upper bound"
+
+    # Verify deterministic yield uses baseline plus predicted anomaly.
+    expected_yield = (
+        valid["baseline_mean_kg_per_ha"]
+        + valid["predicted_yield_anomaly"]
+    )
+
+    np.testing.assert_allclose(
+        valid["predicted_yield_kg_per_ha"],
+        expected_yield,
+        rtol=1e-7,
+        atol=1e-7,
+        err_msg="Predicted yield must equal baseline plus predicted anomaly",
+    )
+
+    # Verify baseline addition preserves interval width.
+    anomaly_width = valid["pi_upper_80"] - valid["pi_lower_80"]
+    yield_width = valid["yield_upper_80"] - valid["yield_lower_80"]
+
+    np.testing.assert_allclose(
+        yield_width,
+        anomaly_width,
+        rtol=1e-7,
+        atol=1e-7,
+        err_msg="Adding baseline must preserve yield interval width",
+    )
 
 
 def test_no_same_year_area_leakage():
     """Verify no same-year or future area leakage for any model."""
-    preds = pd.read_csv("yield_forecast/results/production_forecast_v1.csv")
+    preds = pd.read_csv(PRODUCTION_CSV_PATH)
 
     # For yield_only (CatBoost) rows, predicted_area_1000_ha should come from pre-forecast year
     y_mask = preds["uncertainty_scope"] == "yield_only"
@@ -486,60 +627,122 @@ def test_no_same_year_area_leakage():
 
 
 def test_coverage_eligible_rows_only():
-    """Verify coverage is computed only for eligible rows (valid intervals + production)."""
-    preds = pd.read_csv("yield_forecast/results/production_forecast_v1.csv")
+    """Verify coverage flags exist only for rows with valid intervals and observed production."""
+    preds = pd.read_csv(PRODUCTION_CSV_PATH)
 
-    # prod_pi_covered_80 should be NA for rows without valid intervals or production
-    na_count = preds["prod_pi_covered_80"].isna().sum()
-    # Some rows should have NA coverage (ineligible)
-    assert na_count > 0, "Expected some rows with NA prod_pi_covered_80 (ineligible)"
-    # Eligible rows should have True or False coverage
-    true_false_count = int((preds["prod_pi_covered_80"] != pd.NA).sum())
-    assert true_false_count > 0, "Expected some rows with True/False prod_pi_covered_80"
+    required_cols = [
+        "production_scenario_range_low_1000_tons",
+        "production_scenario_range_high_1000_tons",
+        "actual_production_1000_tons",
+        "scenario_range_covers_actual",
+    ]
+    for col in required_cols:
+        assert col in preds.columns, f"Missing required column: {col}"
 
+    expected_eligible = (
+        preds["production_scenario_range_low_1000_tons"].notna()
+        & preds["production_scenario_range_high_1000_tons"].notna()
+        & preds["actual_production_1000_tons"].notna()
+    )
+
+    actual_eligible = preds["scenario_range_covers_actual"].notna()
+
+    pd.testing.assert_series_equal(
+        actual_eligible.reset_index(drop=True),
+        expected_eligible.reset_index(drop=True),
+        check_names=False,
+    )
+
+    assert expected_eligible.any(), "Expected at least one eligible coverage observation"
+    expected_covered = (
+        (preds["production_scenario_range_low_1000_tons"] <= preds["actual_production_1000_tons"])
+        & (preds["actual_production_1000_tons"] <= preds["production_scenario_range_high_1000_tons"])
+    )
+
+    actual_covered = preds.loc[expected_eligible, "scenario_range_covers_actual"].astype(bool)
+    expected_covered = expected_covered.loc[expected_eligible]
+
+    pd.testing.assert_series_equal(
+        actual_covered.reset_index(drop=True),
+        expected_covered.reset_index(drop=True),
+        check_names=False,
+    )
 
 def test_missing_values_preserved():
-    """Verify missing values are not silently converted to zero."""
-    preds = pd.read_csv("yield_forecast/results/production_forecast_v1.csv")
+    """Verify source missing production values and derived production NaNs are preserved."""
+    preds = pd.read_csv(PRODUCTION_CSV_PATH)
+    source = pd.read_csv("ml_ready_dataset/ml_ready_dataset_v1.csv")
 
-    # NaN should propagate; no silent zero-filling
-    nan_count = preds.isna().sum().sum()
-    assert nan_count >= 0, "NaN count should be non-negative"
+    keys = ["district_code", "crop", "year"]
+    source_production = source[keys + ["production_1000_tons"]]
 
-    # Very small positive production values from the formula are acceptable
-    # but NaN areas/yields should be preserved
-    nan_area = preds["area_1000_ha"].isna().sum()
-    nan_yield = preds["predicted_yield_kg_per_ha"].isna().sum()
-    assert nan_area >= 0, "NaN area count should be non-negative"
-    assert nan_yield >= 0, "NaN yield count should be non-negative"
+    expected = preds[keys].merge(
+        source_production,
+        on=keys,
+        how="left",
+        validate="many_to_one",
+    )
 
+    pd.testing.assert_series_equal(
+        preds["actual_production_1000_tons"].isna().reset_index(drop=True),
+        expected["production_1000_tons"].isna().reset_index(drop=True),
+        check_names=False,
+    )
 
-def test_reproducibility_with_subprocess():
+    expected_missing_prediction = (
+        preds["predicted_area_1000_ha"].isna()
+        | preds["predicted_yield_kg_per_ha"].isna()
+    )
+
+    actual_missing_prediction = preds["predicted_production_1000_tons"].isna()
+
+    pd.testing.assert_series_equal(
+        actual_missing_prediction.reset_index(drop=True),
+        expected_missing_prediction.reset_index(drop=True),
+        check_names=False,
+    )
+
+def test_reproducibility_with_subprocess(tmp_path):
     """Verify the production forecast is reproducible using sys.executable."""
     import sys
     import subprocess
-    import pandas as pd
 
-    # Run the pipeline twice using sys.executable and capture return codes
+    output_dir1 = tmp_path / "subprocess_run1"
+    output_dir2 = tmp_path / "subprocess_run2"
+
     result1 = subprocess.run(
-        [sys.executable, "issue_51_production_forecast.py"],
+        [
+            sys.executable,
+            "issue_51_production_forecast.py",
+            "--output-dir",
+            str(output_dir1),
+        ],
         cwd="yield_forecast",
-        capture_output=True, text=True
+        capture_output=True,
+        text=True,
     )
-    assert result1.returncode == 0, f"Pipeline failed on first run; returncode={result1.returncode}, stderr={result1.stderr}"
-
-    output_path1 = os.path.join("yield_forecast", "results", "production_forecast_v1.csv")
-    preds1 = pd.read_csv(output_path1)
+    assert result1.returncode == 0, (
+        f"First pipeline run failed; returncode={result1.returncode}, "
+        f"stderr={result1.stderr}"
+    )
 
     result2 = subprocess.run(
-        [sys.executable, "issue_51_production_forecast.py"],
+        [
+            sys.executable,
+            "issue_51_production_forecast.py",
+            "--output-dir",
+            str(output_dir2),
+        ],
         cwd="yield_forecast",
-        capture_output=True, text=True
+        capture_output=True,
+        text=True,
     )
-    assert result2.returncode == 0, f"Pipeline failed on second run; returncode={result2.returncode}, stderr={result2.stderr}"
+    assert result2.returncode == 0, (
+        f"Second pipeline run failed; returncode={result2.returncode}, "
+        f"stderr={result2.stderr}"
+    )
 
-    output_path2 = os.path.join("yield_forecast", "results", "production_forecast_v1.csv")
-    preds2 = pd.read_csv(output_path2)
+    preds1 = pd.read_csv(output_dir1 / "production_forecast_v1.csv")
+    preds2 = pd.read_csv(output_dir2 / "production_forecast_v1.csv")
 
-    # Output should be identical across runs (deterministic seeds)
     pd.testing.assert_frame_equal(preds1, preds2)

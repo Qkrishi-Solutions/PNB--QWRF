@@ -3,7 +3,7 @@
 issue_51_production_forecast.py - Issue #51: Provisional Production Forecast
   with Propagated Yield Uncertainty
 
-Computes production forecasts (area × yield) using Issue #50 yield anomaly
+Computes production forecasts (area multiplied by yield) using Issue #50 yield anomaly
 predictions, propagating yield-side uncertainty with area prediction intervals
 from Issue #49 (model-specific per-model bounds; Ridge, RandomForest, XGBoost,
 HistGBR each use their own interval columns; no Ridge reuse for other models).
@@ -13,6 +13,7 @@ yield-and-area and yield-only uncertainty propagation. Data joins use the
 canonical primary key: ['district_code', 'crop', 'year'].
 """
 
+import argparse
 import json
 import os
 import numpy as np
@@ -84,15 +85,15 @@ def compute_production_forecast(
         predicted_yield_kg_per_ha = baseline_mean_kg_per_ha + predicted_yield_anomaly_kg_per_ha
         predicted_production_1000_tons = area_1000_ha * predicted_yield_kg_per_ha / 1000
 
-    Area interval → Production interval (combined area-and-yield):
-        pi_lower_prod_1000_tons = predicted_area_1000_ha * predicted_yield_kg_per_ha / 1000
-        pi_upper_prod_1000_tons = predicted_area_1000_ha * predicted_yield_kg_per_ha / 1000
+    Area interval to production interval (combined area-and-yield):
+        production_scenario_range_low_1000_tons = predicted_area_1000_ha * predicted_yield_kg_per_ha / 1000
+        production_scenario_range_high_1000_tons = predicted_area_1000_ha * predicted_yield_kg_per_ha / 1000
 
     Uncertainty scope: area_and_yield when valid area model available;
       yield_only when area model not found (e.g., CatBoost).
 
-    Monte Carlo propagation: 1,000 uniform samples per record, rho=0 independence,
-    seed 42; exploratory/uncalibrated.
+    Deterministic endpoint scenario ranges; no distributional or independence assumption.
+    Exploratory and not probabilistically calibrated.
     """
 
     print("=" * 70)
@@ -207,15 +208,19 @@ def compute_production_forecast(
     # uncertainty_scope = yield_only when yield_model IS CatBoost (no area forecast)
     predictions_joined["uncertainty_scope"] = "yield_only"
     predictions_joined.loc[
-        predictions_joined["model"].isin(["Ridge", "RandomForest", "XGBoost", "Climatology"]),
+        predictions_joined["model"].isin(["Ridge", "RandomForest", "XGBoost"]),
         "uncertainty_scope"
     ] = "area_and_yield"
+    predictions_joined.loc[
+        predictions_joined["model"] == "Climatology",
+        "uncertainty_scope"
+    ] = "area_point_yield_only"
 
     # missing_area_forecast flag: True when yield_model is CatBoost (no area forecast available)
     # Model name pairing (e.g., Ridge area with Ridge yield) is administrative only:
     #   shared model names are a convenience for referencing similarly-named models;
     #   they do NOT imply correlated errors between area and yield forecasts.
-    #   Area and yield uncertainties are propagated independently (rho=0 Monte Carlo assumption).
+    #   Area and yield endpoint combinations are evaluated deterministically; no independence assumption is imposed.
     #   This independence assumption is explicit unless empirical evidence supports dependence.
     predictions_joined["missing_area_forecast"] = predictions_joined["model"].isin(["CatBoost"])
 
@@ -223,13 +228,13 @@ def compute_production_forecast(
     # For area_and_yield rows: use the forecasted area (pred_Climatology, pred_Ridge_Delta, etc.)
     # predicted_area_1000_ha: use area forecast if available, otherwise NaN for yield_only rows
     # For area_and_yield rows: use the forecasted area (pred_Climatology, pred_Ridge_Delta, etc.)
-    area_and_yield_mask = predictions_joined["uncertainty_scope"] == "area_and_yield"
-    predictions_joined.loc[area_and_yield_mask, "predicted_area_1000_ha"] = np.nan
+    area_forecast_mask = predictions_joined["uncertainty_scope"].isin(["area_and_yield", "area_point_yield_only"])
+    predictions_joined.loc[area_forecast_mask, "predicted_area_1000_ha"] = np.nan
     for model_col, model_name in [("pred_Ridge_Delta", "Ridge"),
                                    ("pred_RandomForest_L1_LogDelta", "RandomForest"),
                                    ("pred_XGBoost_L1_LogDelta", "XGBoost"),
                                    ("pred_Climatology", "Climatology")]:
-        model_mask = area_and_yield_mask & (predictions_joined["model"] == model_name)
+        model_mask = area_forecast_mask & (predictions_joined["model"] == model_name)
         predictions_joined.loc[model_mask, "predicted_area_1000_ha"] = predictions_joined.loc[model_mask, model_col]
 
     # Check for negative area predictions and flag them (after predicted_area_1000_ha is set)
@@ -306,169 +311,96 @@ def compute_production_forecast(
         predictions_joined["predicted_area_1000_ha"] * predictions_joined["predicted_yield_kg_per_ha"] / 1000
     )
 
-    # ---- Convert yield interval endpoints to production interval endpoints ----
-    # Use the same area proxy and add baseline_mean inside the interval
-    # pi_lower_prod = area * (baseline_mean + pi_lower_80) / 1000
-    # pi_upper_prod = area * (baseline_mean + pi_upper_80) / 1000
+    # ---- Deterministic production scenario-range propagation ----
+    # These are endpoint scenario envelopes, not probabilistic prediction intervals.
+    # No distributional shape or area-yield independence assumption is imposed.
+    predictions_joined["production_scenario_range_low_1000_tons"] = np.nan
+    predictions_joined["production_scenario_range_high_1000_tons"] = np.nan
 
-    # Ensure interval columns exist - use actual yield bounds
-    if "yield_lower_80" in predictions_joined.columns and "yield_upper_80" in predictions_joined.columns:
-        predictions_joined["pi_lower_prod_1000_tons"] = (
-            predictions_joined["predicted_area_1000_ha"] *
-            (predictions_joined["yield_lower_80"]) / 1000
-        )
-        predictions_joined["pi_upper_prod_1000_tons"] = (
-            predictions_joined["predicted_area_1000_ha"] *
-            (predictions_joined["yield_upper_80"]) / 1000
-        )
-
-        # Flag negative production interval endpoints (do not silently clip)
-        predictions_joined["pi_lower_prod_flag_negative"] = (
-            predictions_joined["pi_lower_prod_1000_tons"] < 0
-        )
-        predictions_joined["pi_upper_prod_flag_negative"] = (
-            predictions_joined["pi_upper_prod_1000_tons"] < 0
-        )
-        n_neg_lower = predictions_joined["pi_lower_prod_flag_negative"].sum()
-        n_neg_upper = predictions_joined["pi_upper_prod_flag_negative"].sum()
-        if n_neg_lower > 0:
-            print(f"  FLAGGED: {n_neg_lower} rows with negative pi_lower_prod endpoint (not clipped)")
-        if n_neg_upper > 0:
-            print(f"  FLAGGED: {n_neg_upper} rows with negative pi_upper_prod endpoint (not clipped)")
-    else:
-        predictions_joined["pi_lower_prod_1000_tons"] = np.nan
-        predictions_joined["pi_upper_prod_1000_tons"] = np.nan
-        predictions_joined["pi_lower_prod_flag_negative"] = False
-        predictions_joined["pi_upper_prod_flag_negative"] = False
-
-# ---- Monte Carlo uncertainty propagation ----
-    # 1,000 samples per record, rho=0 independence, seed 42
-    n_mc = 1000
-    np.random.seed(42)
-    
-    # Initialize Monte Carlo production samples
-    predictions_joined["mc_production_samples"] = None
-    
-    # For area_and_yield rows: combine area and yield uncertainty
     ay_mask = predictions_joined["uncertainty_scope"] == "area_and_yield"
-    y_mask = predictions_joined["uncertainty_scope"] == "yield_only"
-    
-    mc_results = np.full((len(predictions_joined), n_mc), np.nan)
-    
-    # For area_and_yield rows: combine area and yield uncertainty
-    if ay_mask.any():
-        # Quantile-matched Normal sampling: estimate sigma from interval widths
-        # so that Normal(mean, sigma) has the same P90-P10 width as the original
-        # prediction intervals. This avoids the interval-narrowing effect that can
-        # occur when Uniform[P10,P90] samples are subsequently P10/P90-extracted.
-        # sigma = (P90 - P10) / (2 * 1.28155) for a Normal distribution.
-        area_lo = predictions_joined.loc[ay_mask, "area_pi_low_80"].values
-        area_hi = predictions_joined.loc[ay_mask, "area_pi_high_80"].values
-        sigma_area = np.where(
-            np.isnan(area_lo) | np.isnan(area_hi) | (area_hi <= area_lo),
-            np.nan,
-            (area_hi - area_lo) / (2 * 1.28155)
-        )
-        yield_lo = predictions_joined.loc[ay_mask, "yield_lower_80"].values
-        yield_hi = predictions_joined.loc[ay_mask, "yield_upper_80"].values
-        sigma_yield = np.where(
-            np.isnan(yield_lo) | np.isnan(yield_hi) | (yield_hi <= yield_lo),
-            np.nan,
-            (yield_hi - yield_lo) / (2 * 1.28155)
-        )
-        
-        # Use predicted point estimates as Normal means
-        area_mean = predictions_joined.loc[ay_mask, "predicted_area_1000_ha"].values
-        yield_mean = predictions_joined.loc[ay_mask, "predicted_yield_kg_per_ha"].values
-        
-        # Sample from Normal distributions (rho=0 independence)
-        area_samples = np.random.normal(
-            np.tile(np.where(np.isnan(area_mean), 0, area_mean), (n_mc, 1)).T,
-            np.tile(np.where(np.isnan(sigma_area), 1, sigma_area), (n_mc, 1)).T
-        )
-        yield_samples = np.random.normal(
-            np.tile(np.where(np.isnan(yield_mean), 0, yield_mean), (n_mc, 1)).T,
-            np.tile(np.where(np.isnan(sigma_yield), 1, sigma_yield), (n_mc, 1)).T
-        )
-        
-        # Row-wise: determine which rows have valid sigma (valid interval bounds)
-        # Valid sigma means both bounds exist and lower <= upper
-        valid_area_sigma = ~np.isnan(sigma_area)
-        valid_yield_sigma = ~np.isnan(sigma_yield)
-        valid_both = valid_area_sigma & valid_yield_sigma
-        
-        # For rows with valid sigma, keep Normal samples
-        # For rows with invalid sigma, set NaN (uncertainty unavailable)
-        area_samples = np.where(valid_both, area_samples, np.nan)
-        yield_samples = np.where(valid_both, yield_samples, np.nan)
-        
-        # Compute production samples only where both area and yield uncertainty are available
-        # If either is NaN, the production sample will be NaN
-        # Only rows with valid uncertainty for both area and yield will have valid production samples
-        mc_prod = area_samples * yield_samples / 1000
-        # Assign to mc_results for area_and_yield rows - NaN where uncertainty unavailable
-        mc_results[ay_mask] = mc_prod
-    
-    # For yield_only rows: only yield uncertainty, area is historical (fixed)
-    if y_mask.any():
-        # Use historical area_1000_ha as fixed, sample yield only
-        hist_area = predictions_joined.loc[y_mask, "area_1000_ha"].values
-        # Sample yield uniformly from actual yield bounds (converted from anomaly intervals)
-        yield_lo = predictions_joined.loc[y_mask, "yield_lower_80"].values
-        yield_hi = predictions_joined.loc[y_mask, "yield_upper_80"].values
-        
-        # Monte Carlo: 1,000 uniform samples for yield only
-        yield_samples = np.random.uniform(
-            np.tile(yield_lo, (n_mc, 1)).T,
-            np.tile(yield_hi, (n_mc, 1)).T
-        )
-        # Area is fixed at historical value, so production = area_1000_ha * yield / 1000
-        mc_prod = np.tile(hist_area, (n_mc, 1)).T * yield_samples / 1000
-        mc_results[y_mask] = mc_prod
-
-    predictions_joined["mc_production_samples"] = mc_results.tolist()
-
-# ---- Derive production interval endpoints from Monte Carlo ----
-    # prod_pi_low_80 = 10th percentile, prod_pi_high_80 = 90th percentile
-    predictions_joined["prod_pi_low_80"] = np.nan
-    predictions_joined["prod_pi_high_80"] = np.nan
-    
-    if ay_mask.any():
-        for i in range(len(predictions_joined)):
-            if ay_mask.iloc[i]:
-                samples = mc_results[i]
-                if not np.all(np.isnan(samples)):
-                    pred_sorted = np.nanpercentile(samples, 10)
-                    predictions_joined.loc[i, "prod_pi_low_80"] = round(pred_sorted, 6)
-    
-    if y_mask.any():
-        for i in range(len(predictions_joined)):
-            if y_mask.iloc[i]:
-                samples = mc_results[i]
-                if not np.all(np.isnan(samples)):
-                    pred_sorted = np.nanpercentile(samples, 10)
-                    predictions_joined.loc[i, "prod_pi_low_80"] = round(pred_sorted, 6)
-    
-    # Set prod_pi_high_80 (90th percentile)
-    predictions_joined["prod_pi_high_80"] = np.nan
-    for i in range(len(predictions_joined)):
-        if ay_mask.iloc[i] or y_mask.iloc[i]:
-            samples = mc_results[i]
-            if not np.all(np.isnan(samples)):
-                pred_sorted = np.nanpercentile(samples, 90)
-                predictions_joined.loc[i, "prod_pi_high_80"] = round(pred_sorted, 6)
-
-    # ---- interval_methodology per-row ----
-    # Determine interval methodology based on uncertainty scope
-    predictions_joined["interval_methodology"] = "historical_area_yield_only_historical"
-    ay_mask = predictions_joined["uncertainty_scope"] == "area_and_yield"
-    y_mask = predictions_joined["uncertainty_scope"] == "yield_only"
-    predictions_joined.loc[ay_mask, "interval_methodology"] = (
-        "in_sample_residual_quantile_80pct_area_and_yield"
+    fixed_mask = predictions_joined["uncertainty_scope"].isin(
+        ["area_point_yield_only", "yield_only"]
     )
-    predictions_joined.loc[y_mask, "interval_methodology"] = (
-        "in_sample_residual_quantile_80pct_yield_only_historical_area"
+
+    # Combined scope: evaluate all four area/yield endpoint combinations.
+    if ay_mask.any():
+        area_low = predictions_joined.loc[ay_mask, "area_pi_low_80"].to_numpy(dtype=float)
+        area_high = predictions_joined.loc[ay_mask, "area_pi_high_80"].to_numpy(dtype=float)
+        yield_low = predictions_joined.loc[ay_mask, "yield_lower_80"].to_numpy(dtype=float)
+        yield_high = predictions_joined.loc[ay_mask, "yield_upper_80"].to_numpy(dtype=float)
+
+        valid = (
+            np.isfinite(area_low) & np.isfinite(area_high)
+            & np.isfinite(yield_low) & np.isfinite(yield_high)
+            & (area_low <= area_high)
+            & (yield_low <= yield_high)
+        )
+
+        combinations = np.stack([
+            area_low * yield_low / 1000,
+            area_low * yield_high / 1000,
+            area_high * yield_low / 1000,
+            area_high * yield_high / 1000,
+        ], axis=1)
+
+        low_values = np.min(combinations, axis=1)
+        high_values = np.max(combinations, axis=1)
+        row_indices = predictions_joined.index[ay_mask]
+        predictions_joined.loc[row_indices[valid], "production_scenario_range_low_1000_tons"] = low_values[valid]
+        predictions_joined.loc[row_indices[valid], "production_scenario_range_high_1000_tons"] = high_values[valid]
+
+    # Fixed-area scopes: multiply the fixed area by both yield endpoints.
+    if fixed_mask.any():
+        fixed_area = predictions_joined.loc[
+            fixed_mask, "predicted_area_1000_ha"
+        ].to_numpy(dtype=float)
+        yield_low = predictions_joined.loc[
+            fixed_mask, "yield_lower_80"
+        ].to_numpy(dtype=float)
+        yield_high = predictions_joined.loc[
+            fixed_mask, "yield_upper_80"
+        ].to_numpy(dtype=float)
+
+        valid = (
+            np.isfinite(fixed_area)
+            & np.isfinite(yield_low)
+            & np.isfinite(yield_high)
+            & (yield_low <= yield_high)
+        )
+
+        endpoint_a = fixed_area * yield_low / 1000
+        endpoint_b = fixed_area * yield_high / 1000
+        low_values = np.minimum(endpoint_a, endpoint_b)
+        high_values = np.maximum(endpoint_a, endpoint_b)
+        row_indices = predictions_joined.index[fixed_mask]
+        predictions_joined.loc[row_indices[valid], "production_scenario_range_low_1000_tons"] = low_values[valid]
+        predictions_joined.loc[row_indices[valid], "production_scenario_range_high_1000_tons"] = high_values[valid]
+
+    predictions_joined["production_scenario_range_low_flag_negative"] = (
+        predictions_joined["production_scenario_range_low_1000_tons"] < 0
     )
+    predictions_joined["production_scenario_range_high_flag_negative"] = (
+        predictions_joined["production_scenario_range_high_1000_tons"] < 0
+    )
+
+    n_negative_low = int(predictions_joined["production_scenario_range_low_flag_negative"].sum())
+    n_negative_high = int(predictions_joined["production_scenario_range_high_flag_negative"].sum())
+    if n_negative_low or n_negative_high:
+        print(
+            f"  FLAGGED scenario-range endpoints: {n_negative_low} negative lower; "
+            f"{n_negative_high} negative upper (values preserved, not clipped)"
+        )
+
+    predictions_joined["interval_methodology"] = "not_available"
+    predictions_joined.loc[ay_mask, "interval_methodology"] = "four_corner_endpoint_scenario_envelope"
+    predictions_joined.loc[
+        predictions_joined["uncertainty_scope"] == "area_point_yield_only",
+        "interval_methodology"
+    ] = "fixed_climatology_area_yield_endpoint_scenario_range"
+    predictions_joined.loc[
+        predictions_joined["uncertainty_scope"] == "yield_only",
+        "interval_methodology"
+    ] = "fixed_preforecast_area_yield_endpoint_scenario_range"
 
     # ---- Empirical coverage evaluation on held-out years ----
     # Compute whether the production interval covers the observed production
@@ -479,8 +411,8 @@ def compute_production_forecast(
     coverage_scope_metrics = {}  # per-scope: numerator, denominator, exclusions, percentage
     
     if "production_1000_tons" in ml_dataset_df.columns and \
-       "prod_pi_low_80" in predictions_joined.columns and \
-       "prod_pi_high_80" in predictions_joined.columns:
+       "production_scenario_range_low_1000_tons" in predictions_joined.columns and \
+       "production_scenario_range_high_1000_tons" in predictions_joined.columns:
         # Join observed production
         coverage_df = predictions_joined.merge(
             ml_dataset_df[primary_key + ["production_1000_tons"]],
@@ -491,101 +423,88 @@ def compute_production_forecast(
         predictions_joined["actual_production_1000_tons"] = coverage_df["production_1000_tons"]
         # Check coverage ONLY for rows with valid combined intervals and actual production
         valid_combined_mask = (
-            (coverage_df["prod_pi_low_80"].notna()) &
-            (coverage_df["prod_pi_high_80"].notna()) &
+            (coverage_df["production_scenario_range_low_1000_tons"].notna()) &
+            (coverage_df["production_scenario_range_high_1000_tons"].notna()) &
             (coverage_df["production_1000_tons"].notna())
         )
         coverage_df_valid = coverage_df[valid_combined_mask]
         
-        # Coverage for area_and_yield rows
-        ay_mask = predictions_joined["uncertainty_scope"] == "area_and_yield"
-        ay_valid = valid_combined_mask & ay_mask
-        ay_valid_df = coverage_df[ay_valid]
-        if len(ay_valid_df) > 0:
-            ay_coverage_mask = (
-                (ay_valid_df["prod_pi_low_80"] <= ay_valid_df["production_1000_tons"]) &
-                (ay_valid_df["production_1000_tons"] <= ay_valid_df["prod_pi_high_80"])
-            )
-            n_ay_eligible = ay_valid_mask.sum()
-            n_ay_covered = int(ay_coverage_mask.sum())
-            n_ay_excluded = int((~ay_valid_mask).sum())
-            ay_coverage_rate = n_ay_covered / n_ay_eligible if n_ay_eligible > 0 else None
-            coverage_scope_metrics["area_and_yield"] = {
-                "n_eligible": int(n_ay_eligible),
-                "n_covered": n_ay_covered,
-                "n_excluded": n_ay_excluded,
-                "coverage_percentage": ay_coverage_rate * 100 if ay_coverage_rate is not None else None
+        # Calculate coverage independently for all three uncertainty scopes.
+        for scope_name in (
+            "area_and_yield",
+            "area_point_yield_only",
+            "yield_only",
+        ):
+            scope_mask = coverage_df["uncertainty_scope"] == scope_name
+            scope_valid_mask = scope_mask & valid_combined_mask
+            scope_valid_df = coverage_df.loc[scope_valid_mask]
+
+            n_scope_total = int(scope_mask.sum())
+            n_scope_eligible = len(scope_valid_df)
+            n_scope_excluded = n_scope_total - n_scope_eligible
+
+            if n_scope_eligible > 0:
+                scope_covered_mask = (
+                    (scope_valid_df["production_scenario_range_low_1000_tons"] <= scope_valid_df["production_1000_tons"])
+                    & (scope_valid_df["production_1000_tons"] <= scope_valid_df["production_scenario_range_high_1000_tons"])
+                )
+                n_scope_covered = int(scope_covered_mask.sum())
+                scope_coverage_rate = n_scope_covered / n_scope_eligible
+            else:
+                n_scope_covered = 0
+                scope_coverage_rate = None
+
+            coverage_scope_metrics[scope_name] = {
+                "n_total": n_scope_total,
+                "n_eligible": n_scope_eligible,
+                "n_covered": n_scope_covered,
+                "n_excluded": n_scope_excluded,
+                "coverage_percentage": (
+                    scope_coverage_rate * 100
+                    if scope_coverage_rate is not None else None
+                ),
             }
-        else:
-            coverage_scope_metrics["area_and_yield"] = {
-                "n_eligible": 0, "n_covered": 0, "n_excluded": 0, "coverage_percentage": None
-            }
-        
-        # Coverage for yield_only rows
-        y_mask = predictions_joined["uncertainty_scope"] == "yield_only"
-        y_valid = valid_combined_mask & y_mask
-        y_valid_df = coverage_df[y_valid]
-        if len(y_valid_df) > 0:
-            y_coverage_mask = (
-                (y_valid_df["prod_pi_low_80"] <= y_valid_df["production_1000_tons"]) &
-                (y_valid_df["production_1000_tons"] <= y_valid_df["prod_pi_high_80"])
-            )
-            n_y_eligible = y_valid_mask.sum()
-            n_y_covered = int(y_coverage_mask.sum())
-            n_y_excluded = int((~y_valid_mask).sum())
-            y_coverage_rate = n_y_covered / n_y_eligible if n_y_eligible > 0 else None
-            coverage_scope_metrics["yield_only"] = {
-                "n_eligible": int(n_y_eligible),
-                "n_covered": n_y_covered,
-                "n_excluded": n_y_excluded,
-                "coverage_percentage": y_coverage_rate * 100 if y_coverage_rate is not None else None
-            }
-        else:
-            coverage_scope_metrics["yield_only"] = {
-                "n_eligible": 0, "n_covered": 0, "n_excluded": 0, "coverage_percentage": None
-            }
-        
         if len(coverage_df_valid) > 0:
             coverage_mask = (
-                (coverage_df_valid["prod_pi_low_80"] <= coverage_df_valid["production_1000_tons"]) &
-                (coverage_df_valid["production_1000_tons"] <= coverage_df_valid["prod_pi_high_80"])
+                (coverage_df_valid["production_scenario_range_low_1000_tons"] <= coverage_df_valid["production_1000_tons"]) &
+                (coverage_df_valid["production_1000_tons"] <= coverage_df_valid["production_scenario_range_high_1000_tons"])
             )
             empirical_coverage = coverage_mask.sum() / len(coverage_df_valid)
             n_with_prod = coverage_df_valid["production_1000_tons"].notna().sum()
-            print(f"\nEmpirical production interval coverage (valid combined forecast rows with observed production): "
+            print(f"\nEmpirical production scenario-range coverage (valid combined forecast rows with observed production): "
                   f"{empirical_coverage*100:.1f}% ({empirical_coverage:.2f} "
                   f"among {n_with_prod} observations with valid combined forecast and production)")
         else:
             n_with_prod = 0
             print("\nNo rows with valid combined forecast intervals and observed production for coverage evaluation")
         
-        # Initialize prod_pi_covered_80 as nullable boolean with NA default
-        predictions_joined["prod_pi_covered_80"] = pd.NA
+        # Initialize scenario_range_covers_actual as nullable boolean with NA default
+        predictions_joined["scenario_range_covers_actual"] = pd.NA
         
         # Set coverage only for eligible rows (valid combined forecast + observed production)
         eligible_mask = valid_combined_mask.copy()
-        # True when production is inside the 80% prediction interval
+        # True when production is inside the scenario range
         in_interval = (
-            (coverage_df["prod_pi_low_80"][eligible_mask] <= coverage_df["production_1000_tons"][eligible_mask]) &
-            (coverage_df["production_1000_tons"][eligible_mask] <= coverage_df["prod_pi_high_80"][eligible_mask])
+            (coverage_df["production_scenario_range_low_1000_tons"][eligible_mask] <= coverage_df["production_1000_tons"][eligible_mask]) &
+            (coverage_df["production_1000_tons"][eligible_mask] <= coverage_df["production_scenario_range_high_1000_tons"][eligible_mask])
         )
         # Set True for covered, False for uncovered, keep NA for ineligible
-        pred_covered = pd.Series(pd.NA, index=predictions_joined.index)
-        pred_covered.loc[eligible_mask & in_interval] = True
-        pred_covered.loc[eligible_mask & ~in_interval] = False
-        predictions_joined["prod_pi_covered_80"] = pred_covered
+        pred_covered = pd.Series(pd.NA, index=predictions_joined.index, dtype="boolean")
+        pred_covered.loc[eligible_mask.to_numpy()] = in_interval.to_numpy(dtype=bool)
+        predictions_joined["scenario_range_covers_actual"] = pred_covered
         
         # Count coverage metrics for reporting
-        n_eligible = eligible_mask.sum()
+        n_eligible = int(eligible_mask.sum())
+        n_coverage_obs = n_eligible
         n_covered = int(pred_covered.eq(True).sum())
         n_excluded = int((~eligible_mask).sum())
         n_total = len(predictions_joined)
         
-        # Also compute production_covered_80 for backward compatibility
+        # Also compute production_scenario_range_covered for backward compatibility
         # Map: True->True, False->False, NA->NaN
-        prod_covered_val = predictions_joined["prod_pi_covered_80"].copy()
+        prod_covered_val = predictions_joined["scenario_range_covers_actual"].copy()
         prod_covered_val = prod_covered_val.where(pd.notna(prod_covered_val), None)
-        predictions_joined["production_covered_80"] = prod_covered_val.values
+        predictions_joined["production_scenario_range_covered"] = prod_covered_val.values
         
         # Coverage by year and model pairing
         if len(coverage_df_valid) > 0:
@@ -595,8 +514,8 @@ def compute_production_forecast(
                     model_data = year_data[year_data["model"] == model_val]
                     if len(model_data) > 0:
                         cm = (
-                            (model_data["prod_pi_low_80"] <= model_data["production_1000_tons"]) &
-                            (model_data["production_1000_tons"] <= model_data["prod_pi_high_80"])
+                            (model_data["production_scenario_range_low_1000_tons"] <= model_data["production_1000_tons"]) &
+                            (model_data["production_1000_tons"] <= model_data["production_scenario_range_high_1000_tons"])
                         )
                         coverage_by_year_model.append({
                             "year": year_val,
@@ -619,14 +538,17 @@ def compute_production_forecast(
         "crop", "model",
         "actual_yield_anomaly", "predicted_yield_anomaly",
         "baseline_mean_kg_per_ha", "predicted_yield_kg_per_ha",
+        "yield_lower_80", "yield_upper_80",
         "area_1000_ha", "predicted_area_1000_ha",
         "area_pi_low_80", "area_pi_high_80",
         "predicted_production_1000_tons",
-        "prod_pi_low_80", "prod_pi_high_80",
-        "actual_production_1000_tons", "prod_pi_covered_80", "production_covered_80",
+        "production_scenario_range_low_1000_tons", "production_scenario_range_high_1000_tons",
+        "actual_production_1000_tons", "scenario_range_covers_actual", "production_scenario_range_covered",
         "uncertainty_scope", "sampling_assumption",
         "interval_methodology",
         "missing_baseline", "missing_area_forecast", "negative_area_prediction", "negative_yield_anomaly",
+        "predicted_yield_flag_negative",
+        "production_scenario_range_low_flag_negative", "production_scenario_range_high_flag_negative",
         "pi_lower_80", "pi_upper_80",
         "residual",
         "conditional_area_forecast"
@@ -652,7 +574,12 @@ def save_production_forecast(
     return path
 
 
-def generate_metrics_report(df: pd.DataFrame, coverage_n: int = None, coverage_rate: float = None) -> dict:
+def generate_metrics_report(
+    df: pd.DataFrame,
+    coverage_n: int = None,
+    coverage_rate: float = None,
+    coverage_by_scope: dict = None,
+) -> dict:
     """Generate a metrics report from the production forecast output."""
     report = {
         "total_observations": len(df),
@@ -660,20 +587,26 @@ def generate_metrics_report(df: pd.DataFrame, coverage_n: int = None, coverage_r
         "observations_with_production": int(df["predicted_production_1000_tons"].notna().sum()) if "predicted_production_1000_tons" in df.columns else 0,
         "observations_with_yield_interval": int(df["pi_lower_80"].notna().sum()) if "pi_lower_80" in df.columns else 0,
         "negative_yield_flags": int(df["predicted_yield_flag_negative"].sum()) if "predicted_yield_flag_negative" in df.columns else 0,
-        "negative_pi_lower_flags": int(df["pi_lower_prod_flag_negative"].sum()) if "pi_lower_prod_flag_negative" in df.columns else 0,
-        "negative_pi_upper_flags": int(df["pi_upper_prod_flag_negative"].sum()) if "pi_upper_prod_flag_negative" in df.columns else 0,
+        "negative_pi_lower_flags": int(df["production_scenario_range_low_flag_negative"].sum()) if "production_scenario_range_low_flag_negative" in df.columns else 0,
+        "negative_pi_upper_flags": int(df["production_scenario_range_high_flag_negative"].sum()) if "production_scenario_range_high_flag_negative" in df.columns else 0,
     }
 
-    # Coverage from pre-computed values (observed production not in output CSV to avoid leakage)
+    # Coverage from pre-computed values; actual production is an evaluation outcome, never a model input.
     if coverage_rate is not None:
-        report["empirical_production_coverage_80"] = coverage_rate
+        report["empirical_production_scenario_range_coverage"] = coverage_rate
+    if coverage_by_scope is not None:
+        report["coverage_by_scope"] = coverage_by_scope
     if coverage_n is not None:
-        report["coverage_observations"] = coverage_n
+        report["coverage_observations"] = int(coverage_n)
 
     # Coverage numerator/denominator/exclusions
     n_total = len(df)
-    n_eligible = int((df["prod_pi_covered_80"] != pd.NA).sum()) if "prod_pi_covered_80" in df.columns else n_total
-    n_covered = int((df["prod_pi_covered_80"] == True).sum()) if "prod_pi_covered_80" in df.columns else 0
+    if "scenario_range_covers_actual" in df.columns:
+        n_eligible = int(df["scenario_range_covers_actual"].notna().sum())
+        n_covered = int(df["scenario_range_covers_actual"].fillna(False).astype(bool).sum())
+    else:
+        n_eligible = 0
+        n_covered = 0
     n_excluded = n_total - n_eligible
     report["coverage_numerator"] = n_covered
     report["coverage_denominator"] = n_eligible
@@ -684,14 +617,14 @@ def generate_metrics_report(df: pd.DataFrame, coverage_n: int = None, coverage_r
         model_stats = df.groupby("model").agg(
             n_obs=("predicted_production_1000_tons", "count"),
             mean_production=("predicted_production_1000_tons", "mean"),
-            coverage_rate=("prod_pi_covered_80", "mean")
+            coverage_rate=("scenario_range_covers_actual", "mean")
         ).reset_index()
         report["by_model"] = model_stats.to_dict(orient="records")
 
     return report
 
 
-def main():
+def main(output_dir: str = RESULTS_DIR):
     """Run the Issue #51 production forecast pipeline."""
     # 1. Load data
     predictions_df = load_issue50_predictions(RESULTS_DIR)
@@ -714,13 +647,14 @@ def main():
     )
 
     # 3. Save output
-    output_path = save_production_forecast(forecast_df, RESULTS_DIR, "production_forecast_v1.csv")
+    output_path = save_production_forecast(forecast_df, output_dir, "production_forecast_v1.csv")
 
     # 4. Generate and print metrics report
     report = generate_metrics_report(
-        forecast_df,
+    forecast_df,
         coverage_n=coverage_info["coverage_observations"],
-        coverage_rate=coverage_info["empirical_coverage"]
+        coverage_rate=coverage_info["empirical_coverage"],
+        coverage_by_scope=coverage_info["coverage_by_scope"],
     )
     print("\n" + "=" * 70)
     print("Issue #51 Metrics Report")
@@ -732,15 +666,19 @@ def main():
     print("\n" + "=" * 70)
     print("Formula Summary")
     print("=" * 70)
-    print("  predicted_yield_kg_per_ha  = baseline_mean_kg_per_ha + predicted_yield_anomaly_kg_per_ha")
-    print("  predicted_production_1000_tons = area_1000_ha * predicted_yield_kg_per_ha / 1000")
-    print("  pi_lower_prod_1000_tons = area_1000_ha * (baseline_mean_kg_per_ha + pi_lower_80) / 1000")
-    print("  pi_upper_prod_1000_tons = area_1000_ha * (baseline_mean_kg_per_ha + pi_upper_80) / 1000")
-    print("  Uncertainty scope: area_and_yield (Ridge/RF/XGBoost/Climatology) or yield_only (CatBoost)")
-    print("  Labels: uncalibrated_in_sample_exploratory")
+    print("  predicted_yield_kg_per_ha = baseline_mean_kg_per_ha + predicted_yield_anomaly_kg_per_ha")
+    print("  predicted_production_1000_tons = predicted_area_1000_ha * predicted_yield_kg_per_ha / 1000")
+    print("  Production scenario range = minimum and maximum of endpoint combinations")
+    print("  area_and_yield: four area/yield endpoint combinations; no independence assumption")
+    print("  area_point_yield_only: fixed Climatology area point estimate; yield endpoints")
+    print("  yield_only: fixed pre-forecast area; yield endpoints")
+    print("  Labels: exploratory scenario ranges; not probabilistic or calibrated 80% guarantees")
 
     return forecast_df
 
 
 if __name__ == "__main__":
-    result_df = main()
+    parser = argparse.ArgumentParser(description="Run the Issue #51 production forecast pipeline.")
+    parser.add_argument("--output-dir", default=RESULTS_DIR, help="Directory for the generated production forecast CSV.")
+    args = parser.parse_args()
+    result_df = main(output_dir=args.output_dir)

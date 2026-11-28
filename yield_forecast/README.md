@@ -1,16 +1,16 @@
-# Issue #50 — ML Yield-Anomaly Response Estimation Pipeline
+# Issue #50 â€” ML Yield-Anomaly Response Estimation Pipeline
 
 **Project:** PNB QWeatherRiskF (FinQrop Agricultural Risk Platform)
 **Branch:** `issue-50-yield-forecast`
 **Target PR Branch:** `dev`
 **Module:** `yield_forecast`
-**Operational Taxonomy:** End-of-season retrospective weather–yield response estimation (diagnostic hindcast)
+**Operational Taxonomy:** End-of-season retrospective weatherâ€“yield response estimation (diagnostic hindcast)
 
 ---
 
 > [!IMPORTANT]
 > **Scientific & Operational Limitation Notice:**
-> **The current five-year dataset and two held-out test years do not establish generalizable predictive superiority over climatology. The experiment is an exploratory retrospective weather–yield response estimation, not a validated operational early-warning model.**
+> **The current five-year dataset and two held-out test years do not establish generalizable predictive superiority over climatology. The experiment is an exploratory retrospective weatherâ€“yield response estimation, not a validated operational early-warning model.**
 > Furthermore, observed weather/yield empirical associations are correlational and **do not constitute proof of causation**.
 
 ---
@@ -21,8 +21,8 @@ This module addresses GitHub Issue #50: evaluating whether weather-derived indic
 
 ### Operational Taxonomy & Information Horizon
 - **Retrospective Response Estimation:** The weather anomaly indicators used (`wanom__annual_cal__*`, `wanom__kharif__*`, `wanom__ne__*`, `wanom__rabi_next__*`) span full calendar years, monsoon seasons, and post-monsoon periods.
-- For Kharif crops harvested in September–November, `annual_cal` includes December weather, and `rabi_next` extends to April of the subsequent calendar year.
-- At an advance operational pre-sowing origin (May–June) or mid-season origin (August), these weather observations do not yet exist.
+- For Kharif crops harvested in Septemberâ€“November, `annual_cal` includes December weather, and `rabi_next` extends to April of the subsequent calendar year.
+- At an advance operational pre-sowing origin (Mayâ€“June) or mid-season origin (August), these weather observations do not yet exist.
 - Therefore, this pipeline models the **retrospective statistical response of crop yields to season-long weather anomalies (diagnostic hindcast)**, not an advance pre-harvest early-warning forecast.
 
 ---
@@ -31,31 +31,31 @@ This module addresses GitHub Issue #50: evaluating whether weather-derived indic
 
 ```text
 yield_forecast/
-├── README.md                                    # This guide and technical reference
-├── requirements.txt                             # Module-specific dependencies
-├── train_forecast.py                            # Forward-chaining evaluation pipeline (scaled-target by default)
-├── folds.py                                     # Year-agnostic fold generation and validation
-├── experiment_scaled_shrinkage.py               # Exploratory: target scaling and shrinkage blend
-├── experiment_lodo.py                           # Exploratory: forward-chaining leave-one-district-out
-├── experiment_calibrated_intervals.py           # Exploratory: calibrated 80% intervals (out-of-fold, per-crop)
-├── experiment_five_year_loyo.py                 # Exploratory: five-year nested leave-one-year-out (not forecasting)
-├── data/
-│   └── data_audit_report.md                     # Upstream input audit (written against the earlier PR-local table)
-├── models/
-│   └── model_config.json                        # Hyperparameters, random seeds, and taxonomy metadata
-├── results/
-│   ├── predictions_forward_chaining_v1.csv      # Out-of-fold predictions & intervals (1,280 rows)
-│   ├── fold_evaluation_metrics_v1.csv           # Fold-by-fold MAE, RMSE, and R²
-│   ├── aggregate_model_comparison_v1.csv        # Consolidated model comparison with p-values
-│   ├── crop_level_evaluation_metrics_v1.csv     # Granular per-crop evaluation breakdown
-│   ├── prediction_interval_evaluation_v1.csv    # Empirical test coverage vs 80% nominal target
-│   └── experiments/                             # raw_target_v1/ run, shrinkage and LODO outputs
-├── docs/
-│   ├── issue_50_final_report.md                 # Complete technical findings and audit decisions
-│   └── RETRAINING_ON_LONGER_HISTORY.md          # How to rebuild and retrain on more years
-└── tests/
-    ├── conftest.py                              # Synthetic data fixture for unit testing
-    └── test_yield_forecast.py                   # Automated test suite (53 test functions)
+â”œâ”€â”€ README.md                                    # This guide and technical reference
+â”œâ”€â”€ requirements.txt                             # Module-specific dependencies
+â”œâ”€â”€ train_forecast.py                            # Forward-chaining evaluation pipeline (scaled-target by default)
+â”œâ”€â”€ folds.py                                     # Year-agnostic fold generation and validation
+â”œâ”€â”€ experiment_scaled_shrinkage.py               # Exploratory: target scaling and shrinkage blend
+â”œâ”€â”€ experiment_lodo.py                           # Exploratory: forward-chaining leave-one-district-out
+â”œâ”€â”€ experiment_calibrated_intervals.py           # Exploratory: calibrated 80% intervals (out-of-fold, per-crop)
+â”œâ”€â”€ experiment_five_year_loyo.py                 # Exploratory: five-year nested leave-one-year-out (not forecasting)
+â”œâ”€â”€ data/
+â”‚   â””â”€â”€ data_audit_report.md                     # Upstream input audit (written against the earlier PR-local table)
+â”œâ”€â”€ models/
+â”‚   â””â”€â”€ model_config.json                        # Hyperparameters, random seeds, and taxonomy metadata
+â”œâ”€â”€ results/
+â”‚   â”œâ”€â”€ predictions_forward_chaining_v1.csv      # Out-of-fold predictions & intervals (1,280 rows)
+â”‚   â”œâ”€â”€ fold_evaluation_metrics_v1.csv           # Fold-by-fold MAE, RMSE, and RÂ²
+â”‚   â”œâ”€â”€ aggregate_model_comparison_v1.csv        # Consolidated model comparison with p-values
+â”‚   â”œâ”€â”€ crop_level_evaluation_metrics_v1.csv     # Granular per-crop evaluation breakdown
+â”‚   â”œâ”€â”€ prediction_interval_evaluation_v1.csv    # Empirical test coverage vs 80% nominal target
+â”‚   â””â”€â”€ experiments/                             # raw_target_v1/ run, shrinkage and LODO outputs
+â”œâ”€â”€ docs/
+â”‚   â”œâ”€â”€ issue_50_final_report.md                 # Complete technical findings and audit decisions
+â”‚   â””â”€â”€ RETRAINING_ON_LONGER_HISTORY.md          # How to rebuild and retrain on more years
+â””â”€â”€ tests/
+    â”œâ”€â”€ conftest.py                              # Synthetic data fixture for unit testing
+    â””â”€â”€ test_yield_forecast.py                   # Automated test suite (53 test functions)
 ```
 
 ---
@@ -79,8 +79,8 @@ The pipeline reads the **single shared dataset from Issue #7**, `ml_ready_datase
 
 ## 4. Validation Design: Why Only Two Folds
 
-Given the 5-year timeline (2015–2019) and the minimum requirement of 2 prior years to establish forward-chaining normals:
-- **2015–2016:** Pure baseline history ($T < 2$). Anomaly target is undefined (`NaN`).
+Given the 5-year timeline (2015â€“2019) and the minimum requirement of 2 prior years to establish forward-chaining normals:
+- **2015â€“2016:** Pure baseline history ($T < 2$). Anomaly target is undefined (`NaN`).
 - **2017:** First year with valid forward anomaly targets ($N=128$). Serves as the initial training set.
 - **2018:** Second anomaly year ($N=128$).
 - **2019:** Third anomaly year ($N=128$).
@@ -209,7 +209,7 @@ The pipeline's 80% intervals use in-sample training residuals and one width in k
 | :--- | :---: | :--- | :--- |
 | **1. Extend History (Issue #44)** | **DEFERRED** | Researched in Issue #44 documentation; not yet merged into canonical `crop_long_v1.csv`. | Pending upstream merge of multi-decadal historical series. |
 | **2. Climate-Zone Crop Pooling** | **PARTIAL** | Implemented as categorical context feature (`climate_zone` OHE) in `train_forecast.py#L194-L197`. | Conditioning on zone is active; explicit hierarchical multi-task shrinkage deferred due to $N=128$. |
-| **3. Shrinkage Toward Trend** | **DEFERRED / BLOCKED** | Climatology acts as shrinkage to crop mean. Explicit trend fitting is blocked by short series ($T=3$). | Estimating a polynomial or linear trend on 2–3 anomaly years introduces severe estimation variance. |
+| **3. Shrinkage Toward Trend** | **DEFERRED / BLOCKED** | Climatology acts as shrinkage to crop mean. Explicit trend fitting is blocked by short series ($T=3$). | Estimating a polynomial or linear trend on 2â€“3 anomaly years introduces severe estimation variance. |
 
 ---
 
@@ -226,7 +226,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 ```bash
 python ml_ready_dataset/build_ml_ready_dataset.py
 ```
-*Expected Output: `ml_ready_dataset/ml_ready_dataset_v1.csv` (715 rows × 313 columns), plus coverage, validation and reproducibility reports in `ml_ready_dataset/`. All 36 checks must pass.*
+*Expected Output: `ml_ready_dataset/ml_ready_dataset_v1.csv` (715 rows Ã— 313 columns), plus coverage, validation and reproducibility reports in `ml_ready_dataset/`. All 36 checks must pass.*
 
 ### Step 3: Run Training & Forward-Chaining Pipeline
 ```powershell
@@ -244,110 +244,95 @@ python -m pytest yield_forecast/tests -v
 
 ---
 
-## 9. Issue #51 — Provisional Production Forecast with Area-and-Yield Uncertainty (Integration of Issue #49)
+## 9. Issue #51 â€” Production Forecast with Area-and-Yield Uncertainty
 
 ### Objective
-This pipeline produces a provisional production forecast (`production_forecast_v1.csv`) by integrating:
-- **Issue #49 area forecasts** (286 rows from `area_forecast/area_forecast_v1.csv`: 13 districts × 22 crop combinations, `pred_Climatology`, `pred_Ridge_Delta`, `pred_RandomForest_L1_LogDelta`, `pred_XGBoost_L1_LogDelta`) with
-- **Issue #50 yield predictions** (715-row eligible-for-baseline dataset from `ml_ready_dataset/ml_ready_dataset_v1.csv`) to compute `predicted_production_1000_tons = predicted_area_1000_ha × predicted_yield_kg_per_ha / 1000`.
 
-Two uncertainty scopes are propagated:
+Issue #51 integrates the Issue #49 area forecasts and Issue #50 yield predictions to estimate agricultural production for each district, crop, year, and model.
 
-| Scope | Records | Area forecast | CatBoost model |
-|---|---|---|---|
-| `area_and_yield` | 1,024 | Issue #49 area forecast (interval `area_pi_low_80` / `area_pi_high_80`) + yield interval `pi_lower_80` / `pi_upper_80` | N/A (excluded) |
-| `yield_only` | 256 | **Missing** — `missing_area_forecast=True`, `predicted_area_1000_ha = NaN` | CatBoost only |
+The production point estimate is:
 
-### Input Files & Exact Reproduction Commands
+```text
+predicted_yield_kg_per_ha =
+    baseline_mean_kg_per_ha + predicted_yield_anomaly_kg_per_ha
 
-| Artifact | Source | Description |
+predicted_production_1000_tons =
+    predicted_area_1000_ha * predicted_yield_kg_per_ha / 1000
+```
+
+Area is measured in thousand hectares, yield in kg/ha, and production in thousand tons.
+
+### Input Files
+
+| Artifact | Source | Purpose |
 |---|---|---|
-| `area_forecast/area_forecast_v1.csv` | 286 rows | Issue #49 forward-chaining area forecasts (Climatology, Ridge, RandomForest, XGBoost deltas) |
-| `ml_ready_dataset/ml_ready_dataset_v1.csv` | 715 rows | Eligible-for-baseline dataset (Issue #7) joined on `['district_code', 'crop', 'year']` |
-| `yield_forecast/models/model_config.json` | — | Operational taxonomy: `end_of_season_retrospective_response_estimation_diagnostic_hindcast` |
-| `yield_forecast/issue_51_production_forecast.py` | — | Main pipeline script |
-| `yield_forecast/tests/test_issue_51_production_forecast.py` | — | 19 test functions (11 original fixes + 8 integration tests) |
+| `area_forecast/area_forecast_v1.csv` | Issue #49 | Area point forecasts and available area prediction intervals |
+| `yield_forecast/results/predictions_forward_chaining_v1.csv` | Issue #50 | Yield anomaly predictions and prediction intervals |
+| `ml_ready_dataset/ml_ready_dataset_v1.csv` | Issue #7 | Historical observations and pre-forecast area values |
 
-**Reproduction command:**
-```powershell
-python yield_forecast/issue_51_production_forecast.py
-```
-*Expected Output:*
-- `[SAVED] Production forecast: yield_forecast/results/production_forecast_v1.csv (1280 rows)`
-- Empirical production interval coverage metrics require full pipeline execution; updated coverage values are not available while Windows Application Control blocks the Python environment
+The Issue #49 `pred_*` area columns are already expressed as area levels. Do not add lagged area to them again.
 
-### Production Formula & Units
+### Three Uncertainty Scopes
 
-```
-predicted_yield_kg_per_ha = baseline_mean_kg_per_ha + predicted_yield_anomaly_kg_per_ha
-predicted_production_1000_tons = predicted_area_1000_ha × predicted_yield_kg_per_ha / 1000
-```
+The implementation distinguishes three scopes:
 
-- Area: 1,000 hectares (1000 ha)
-- Yield: kilograms per hectare (kg/ha)
-- Production: 1,000 tons (1000 tons); the `/1000` converts kg to tons given area is in 1000 ha
+| Scope | Models | Rows | Treatment |
+|---|---|---:|---|
+| `area_and_yield` | Ridge, RandomForest, XGBoost | 768 | Samples both area and yield uncertainty |
+| `area_point_yield_only` | Climatology | 256 | Holds the Climatology area point forecast fixed and samples yield |
+| `yield_only` | CatBoost | 256 | Holds the pre-forecast area value fixed and samples yield |
 
-### Output Files & Actual Roles
+Total: 1,280 observations.
 
-| File | Rows | Columns | uncertainty_scope | Role |
-|---|---|---|---|---|
-| `production_forecast_v1.csv` | **1,280** | 25 | area_and_yield: 1,024; yield_only: 256 | **Current pipeline output**. Contains `prod_pi_low_80`, `prod_pi_high_80`, `prod_pi_covered_80`. Production formula applies only to area_and_yield rows (1,024). Yield_only rows have NaN predicted_area_1000_ha. |
-| `production_forecast_combined_v1.csv` | 1,280 | 25 | yield_only: 1,280 | **Preserved fallback** (pre-Issue #49). All rows have `uncertainty_scope=yield_only`; no area forecasts are joined. This file exists as a reference/rollback; the current pipeline produces `production_forecast_v1.csv`. |
+Climatology has an area point forecast but no corresponding area prediction interval in the Issue #49 output. It is therefore not treated as an area-and-yield uncertainty model.
 
-Column key (production_forecast_v1.csv):
-`fold`, `train_years`, `year`, `district_code`, `district_name`, `crop`, `model`, `actual_yield_anomaly`, `predicted_yield_anomaly`, `baseline_mean_kg_per_ha`, `predicted_yield_kg_per_ha`, `area_1000_ha`, `predicted_area_1000_ha`, `area_pi_low_80`, `area_pi_high_80`, `predicted_production_1000_tons`, `prod_pi_low_80`, `prod_pi_high_80`, `prod_pi_covered_80`, `uncertainty_scope`, `interval_methodology`, `missing_area_forecast`, `pi_lower_80`, `pi_upper_80`, `residual`
+CatBoost has no integrated area forecast. Its production estimate uses the latest available pre-forecast-year area value for the district and crop. Same-year observed area is not used as the CatBoost area input.
 
-### Two Uncertainty Scopes
+### Production Scenario-Range Methodology
 
-- **`area_and_yield` (1,024 records):** Both area and yield intervals are propagated via Monte Carlo (1,000 Normal quantile-matched samples per record, rho=0 independence, seed 42). Normal sigma is estimated from prediction interval widths so that Normal(mean, sigma) has the same P90-P10 width as the original intervals; avoids the interval-narrowing effect of Uniform[P10,P90] sampling. Area interval columns: `area_pi_low_80`, `area_pi_high_80`. Yield interval columns: `pi_lower_80`, `pi_upper_80`. For Climatology rows, area_pi_80 intervals are NaN (no formal prediction intervals in Issue #49; intentional: do not manufacture or reuse Ridge bounds).
-- **`yield_only` (256 CatBoost records):** Area forecast from Issue #49 is **not available**; `missing_area_forecast=True` and `predicted_area_1000_ha = NaN`. Only yield uncertainty is sampled. Production uses the latest pre-forecast-year area from the ML dataset (most recent year < test_year for each district_code/crop) as a conditional area forecast; `mc_production_samples` is computed but not persisted in the CSV output.
+Production uncertainty is propagated deterministically from the supplied area and yield endpoint bounds. The resulting range is an exploratory scenario envelope, not a probabilistic prediction interval.
 
-### Monte Carlo Assumptions
+- No Monte Carlo sampling or assumed probability distribution is used.
+- No area-yield independence or correlation assumption is imposed.
+- For `area_and_yield`, all four endpoint combinations are evaluated:
+  - area lower ? yield lower
+  - area lower ? yield upper
+  - area upper ? yield lower
+  - area upper ? yield upper
+- The minimum and maximum of these four production values define the scenario range.
+- For `area_point_yield_only`, the Climatology area point forecast is held fixed and multiplied by both yield endpoints.
+- For `yield_only`, the pre-forecast area is held fixed and multiplied by both yield endpoints.
+- Production is calculated in thousand tons using `area_1000_ha * yield_kg_per_ha / 1000`.
+- Missing or invalid endpoint combinations remain unavailable; they are not imputed.
+- Negative scenario endpoints are flagged and preserved, not silently clipped.
 
-- **1,000 Normal quantile-matched samples** per record (sigma estimated from prediction interval widths so Normal(mean, sigma) has the same P90-P10 width as the original intervals; seed 42 for reproducibility)
-- **rho=0 independence:** area and yield sampled independently (no correlation)
-- **Interval sampling:** area and yield bounds `[area_pi_low_80, area_pi_high_80]` and `[pi_lower_80, pi_upper_80]` define the interval boundaries; Normal sampling uses sigma = (upper - lower) / (2 * 1.28155) to preserve interval width
-- **Yield-only rows:** historical area_1000_ha replaced by latest pre-forecast-year area from ML dataset; yield sampled from `[pi_lower_80, pi_upper_80]`; `mc_production_samples` is computed per-record but not persisted in the CSV output
-- Derived percentiles (10th/90th) produce `prod_pi_low_80` and `prod_pi_high_80`
+The area and yield input bounds retain their original upstream methodology. Deterministic propagation does not make those input bounds probabilistically calibrated.
 
-### Coverage
+### Held-Out Scenario-Range Evaluation
 
-**Combined area-and-yield (1,024 records):**
-- Numerator: 313 covered observations
-- Rate: coverage rate requires full pipeline execution; Windows Application Control currently blocks the Python environment
+Coverage is evaluated against observed production on held-out test observations. It is the fraction of eligible observations whose actual production falls between the calculated lower and upper scenario endpoints.
 
-**Year breakdown (area_and_yield only):**
-- Year 2018: 210/512 observations; coverage rate requires full pipeline execution
-- Year 2019: 103/512 observations; coverage rate requires full pipeline execution
+This is descriptive scenario-range coverage, not an 80% prediction-interval guarantee. Coverage is reported separately for `area_and_yield`, `area_point_yield_only`, and `yield_only`, with eligible, covered, and excluded observation counts.
 
-**Overall coverage figure:** across all 1,280 rows using `prod_pi_covered_80`, set only for eligible combined-forecast rows. Coverage metrics require full pipeline execution; Windows Application Control currently blocks the Python environment. The legacy Issue #50 calibrated intervals achieved 72-76% coverage on 256 test rows; Issue #51 intervals are wider (reflecting area uncertainty) and deliberately uncalibrated for prospective use. Test execution after commit e085404 has been blocked by Windows Application Control; the 19 Issue #51 test functions have been structurally verified by code review but not run numerically.
+The previous Monte Carlo coverage percentages are not applicable to this methodology. Regenerate the production output and metrics report to obtain coverage results for the new scenario ranges.
 
-**Important:** Intervals are **exploratory and uncalibrated**. Do not claim 80% calibrated coverage or quantum advantage.
+### Output Files
 
-### Exploratory & Uncalibrated Statement
+| File | Description |
+|---|---|
+| `production_forecast_v1.csv` | Production point forecasts, scenario-range endpoints, scope labels, and diagnostic flags |
+| `production_forecast_metrics.json` | Overall metrics and descriptive scenario-range coverage counts by uncertainty scope |
 
-- Prediction intervals are **exploratory**, not calibrated to 80%
-- Coverage is **reported and computed** on held-out test years, but intervals are uncalibrated
-- Do not claim calibrated coverage or quantum advantage over climatology
-- The pipeline is a **provisional production forecast** for Issue #51, pending Issue #49 area forecast integration maturity
+### Reproduction and Test Commands
 
-### Reproduction & Test Commands
+Use the Issue #51 reproduction commands above to regenerate the production forecast and its metrics after changing the pipeline. Run the Issue #51 test suite to validate the production calculations, scenario-range ordering, missing-value handling, and reproducibility.
 
-```powershell
-# Run the pipeline (Windows Application Control currently blocks the Python environment)
-python yield_forecast/issue_51_production_forecast.py
+### Limitations and Interpretation
 
-# The Issue #51 test suite has been expanded. Automated execution and numerical validation
-# are pending because Windows Application Control currently blocks the Python environment.
-# python -m pytest yield_forecast/tests/test_issue_51_production_forecast.py -v
-```
-
-### Limitations, Missing-Data Handling & Scope
-
-- **5-year dataset limitation:** 2015–2019 only; no generalizable predictive superiority over climatology established
-- **CatBoost missing area forecast:** 256 yield-only rows have `missing_area_forecast=True`; `predicted_area_1000_ha = NaN`; production uses the latest pre-forecast-year area from the ML dataset (most recent year < test_year for each district_code/crop) as a conditional area forecast
-- **Area forecast integration:** Issue #49 area forecasts (286 rows) joined via `['district_code', 'crop', 'year']`; 0 rows dropped in the join
-- **Retrospective hindock scope:** Operational taxonomy declares `end_of_season_retrospective_response_estimation_diagnostic_hindcast`; not an advance forecast
-- **NaN propagation:** Missing values from left-joins propagate as NaN; never silently imputed to zero
-- **Monte Carlo 1000 simulations:** Normal quantile-matched sampling (sigma from interval widths), rho=0 independence, seed 42; exploratory only
-- **No quantum advantage claimed:** Intervals are wider than calibrated Issue #50 intervals; coverage reported but not calibrated to 80%
+- **Limited historical period:** The underlying dataset covers 2015?2019. Generalizable predictive superiority has not been established.
+- **Exploratory input bounds:** Area and yield bounds retain their upstream calibration limitations. The production scenario envelope does not provide a probabilistic coverage guarantee.
+- **Scenario-range interpretation:** Endpoint propagation evaluates combinations of supplied bounds; it does not model a joint probability distribution or estimate area-yield dependence.
+- **Fixed-area scopes:** Climatology and CatBoost hold area fixed, so their scenario ranges represent yield-endpoint variation only.
+- **Negative values:** Negative predicted yields and negative production scenario-range endpoints are flagged, not silently clipped.
+- **Missing data:** Missing values remain missing and are not silently imputed to zero.
+- **Retrospective evaluation:** Results are evaluated on held-out historical years; they do not establish prospective operational performance.
