@@ -85,8 +85,8 @@ def generate_folds(
 def validate_folds(
     folds: list[dict[str, Any]],
     df_eval: pd.DataFrame,
-    year_col: str = "year",
     min_training_rows: int = 8,
+    year_col: str = "year",
 ) -> list[dict[str, Any]]:
     """Validate that every fold is strictly forward-chaining and non-empty."""
     if not folds:
@@ -126,6 +126,7 @@ def validate_folds(
             "test_year": ty,
             "n_train": int(len(train_df)),
             "n_test": n_test,
+            "train_years_with_targets": sorted(int(y) for y in train_df[year_col].unique()),
         })
     return summary
 

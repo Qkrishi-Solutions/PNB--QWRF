@@ -31,14 +31,15 @@ from area_forecast.build_area_forecast import (
     select_features_in_fold as select_area_features,
 )
 from forecast_validation.leakage_checks import (
+    _record_audit_check,
     assert_feature_selection_train_only,
     assert_normal_estimation_train_only,
     assert_scaler_train_only,
     audit_all_forecaster_leakage,
-    fit_crop_scales,
     verify_horizon_prefixes,
     verify_no_forbidden_features,
 )
+from yield_forecast.train_forecast import fit_crop_scales
 from forecast_validation.metrics import (
     check_interval_integrity,
     compute_interval_coverage,
@@ -161,6 +162,30 @@ class TestForecastValidation(unittest.TestCase):
         self.assertFalse(audit_df.empty)
         self.assertTrue(bool(audit_df["passed"].all()), f"Failed checks:\n{audit_df[~audit_df['passed']]}")
         self.assertTrue(bool((audit_df["violations"] == 0).all()))
+        audited_forecasters = set(audit_df["forecaster"].unique())
+        self.assertTrue(
+            {"Issue_49_Area", "Issue_50_Yield", "Issue_51_Production", "Issue_7_and_Forecasters"}.issubset(audited_forecasters)
+        )
+
+    def test_audit_records_failure_row_on_deliberate_leakage(self):
+        def failing_audit():
+            raise LeakageError("Simulated pipeline leak under future perturbation")
+
+        row = _record_audit_check("Simulated_Forecaster", "simulated_leak_check", failing_audit)
+        self.assertFalse(row["passed"])
+        self.assertEqual(row["violations"], 1)
+        self.assertIn("Simulated pipeline leak", row["details"])
+
+    def test_shared_splitter_is_actually_imported_by_forecasters(self):
+        import area_forecast.build_area_forecast as af_mod
+        import yield_forecast.folds as yf_folds
+        import yield_forecast.issue_51_production_forecast as p51_mod
+
+        self.assertIs(af_mod.generate_folds, generate_folds)
+        self.assertIs(af_mod.validate_folds, validate_folds)
+        self.assertIs(yf_folds.generate_folds, generate_folds)
+        self.assertIs(yf_folds.validate_folds, validate_folds)
+        self.assertIs(p51_mod.audit_prediction_splits, audit_prediction_splits)
 
     def test_metrics_and_interval_integrity_checks(self):
         y_true = np.array([10.0, 20.0, 30.0])

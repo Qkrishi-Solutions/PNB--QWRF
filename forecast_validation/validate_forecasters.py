@@ -111,7 +111,7 @@ def main() -> int:
     print("\n=== PER-CROP SAMPLE-SIZE FLAGS (Issue #7) ===")
     print(flags_df[["crop", "total_obs", "nonzero_area_obs", "zero_area_obs",
                     "min_fold_test_n_area", "min_fold_test_n_yield", "suitability_flag"]].to_string(index=False))
-    return 0
+    return 0 if bool(leakage_df["passed"].all()) else 1
 
 
 if __name__ == "__main__":

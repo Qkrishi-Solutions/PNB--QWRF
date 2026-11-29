@@ -1,6 +1,6 @@
 # Shared Forecaster Validation Report (Issue #52)
 
-**Leakage & Split Audits Passed:** `6 / 6`
+**Leakage & Split Audits Passed:** `9 / 9`
 
 > [!IMPORTANT]
 > **Scientific & Operational Caveats:**
@@ -10,14 +10,17 @@
 
 ## 1. Leakage & Split Audit Summary (`leakage_audit_report_v1.csv`)
 
-| forecaster | check | rows_checked | violations | passed | details |
+| forecaster | check | items_checked | violations | passed | details |
 | --- | --- | --- | --- | --- | --- |
 | Issue_49_Area | forward_chaining_split_audit | 286 | 0 | True | All 286 rows satisfy train_years < year |
 | Issue_50_Yield | forward_chaining_split_audit | 1280 | 0 | True | All 1280 rows satisfy train_years < test_year |
 | Issue_51_Production | forward_chaining_split_audit | 1280 | 0 | True | All 1280 rows satisfy train_years < year |
-| Issue_49_Area | pre_sowing_weather_horizon | 14 | 0 | True | All selected weather features strictly start with wact__rabi_prev__ |
-| Issue_49_Area | future_perturbation_invariance | 715 | 0 | True | Feature selection, StandardScaler, crop scales, and Climatology normals invariant under 2018/2019 perturbation |
-| Issue_50_Yield | future_perturbation_invariance | 715 | 0 | True | Feature selection, StandardScaler, crop scales, and Climatology normals invariant under 2018/2019 perturbation |
+| Issue_49_Area | actual_selected_features_and_horizon | 14 | 0 | True | Audited actual selected features across 14 fold-model rows; strictly wact__rabi_prev__* |
+| Issue_50_Yield | actual_selected_features_and_horizon | 10 | 0 | True | Audited actual selected features across 10 fold-model rows; strictly wanom__*, zero loyo/loy features |
+| Issue_49_Area | real_pipeline_perturbation_invariance | 143 | 0 | True | Real run_area_forecast() Fold-1 predictions (143 rows x 7 models), crop_scale, best_params, and weather selection invariant under 2018-target + 2019 perturbation |
+| Issue_50_Yield | real_pipeline_perturbation_invariance | 512 | 0 | True | Real run_training_pipeline() Fold-1 (512 rows across 4 models), OOF conformal intervals, and weather selection invariant under 2018-target + 2019 perturbation |
+| Issue_51_Production | real_pipeline_perturbation_and_integrity | 1280 | 0 | True | Real compute_production_forecast() 2018 rows (640) invariant to 2019 perturbation; unit identity & interval ordering valid across all 1280 rows |
+| Issue_7_and_Forecasters | zero_silent_imputation | 286 | 0 | True | Verified early-history lags and 2015-2016 yield anomalies stay NaN across 286 rows (zero silent imputation) |
 
 ## 2. Standardized Forecaster Metrics (`validation_summary_v1.csv`)
 

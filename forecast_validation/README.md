@@ -13,12 +13,12 @@
 
 | File | Purpose |
 |---|---|
-| `splitter.py` | Shared forward-chaining splitter (`expanding`, `fixed_origin`, `explicit`) + `LeakageError` split enforcement |
-| `leakage_checks.py` | Active perturbation tests (verifying feature selection, scalers, and historical normals use training years only) + horizon/forbidden-feature checks |
+| `splitter.py` | Shared forward-chaining splitter (`expanding`, `fixed_origin`, `explicit`) + `LeakageError` enforcement; directly imported by `#49` (`area_forecast/build_area_forecast.py`), `#50` (`yield_forecast/folds.py`), and `#51` (`yield_forecast/issue_51_production_forecast.py`) |
+| `leakage_checks.py` | Real end-to-end perturbation audits calling `#49` (`run_area_forecast`), `#50` (`run_training_pipeline`), and `#51` (`compute_production_forecast`) directly under `2018`-target + `2019` corruption, auditing actual selected features & horizons, zero silent imputation, and dynamically recording pass/fail counts without hardcoding |
 | `metrics.py` | Standardized MAE, RMSE, Skill vs Climatology (%), interval integrity checks (`low <= pred <= high`), and empirical interval coverage |
 | `sample_flags.py` | Standardized per-crop sample coverage, zero-inflation, minor-acreage, and low-sample flags derived from Issue #7 |
-| `validate_forecasters.py` | One-command CLI generating consolidated validation CSVs & Markdown report |
-| `tests/test_forecast_validation.py` | Automated pytest suite including negative/deliberate-leakage detection tests |
+| `validate_forecasters.py` | One-command CLI generating consolidated validation CSVs & Markdown report (exits non-zero if any audit check fails) |
+| `tests/test_forecast_validation.py` | Automated test suite (11 tests covering splitter wiring, dynamic pass/fail recording, deliberate leakage detection, real pipeline audits, and `tmp_path` reproducibility) |
 
 ---
 
