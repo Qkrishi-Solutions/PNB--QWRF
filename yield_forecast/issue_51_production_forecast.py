@@ -16,8 +16,15 @@ canonical primary key: ['district_code', 'crop', 'year'].
 import argparse
 import json
 import os
+import sys
 import numpy as np
 import pandas as pd
+
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
+from forecast_validation.splitter import audit_prediction_splits
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_DIR = os.path.dirname(BASE_DIR)
@@ -112,6 +119,7 @@ def compute_production_forecast(
 
     # ---- Load area forecast data from Issue #49 ----
     area_df = load_area_forecast()
+    audit_prediction_splits(predictions_df, "Issue_51_Input_Yield", year_col="year", train_years_col="train_years")
 
     # ---- Join 1: predictions with ML dataset (area + baseline_mean) ----
     # We need: area_1000_ha and baseline_mean_kg_per_ha from the ML dataset
