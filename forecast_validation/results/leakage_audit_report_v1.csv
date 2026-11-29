@@ -1,0 +1,7 @@
+forecaster,check,rows_checked,violations,passed,details
+Issue_49_Area,forward_chaining_split_audit,286,0,True,All 286 rows satisfy train_years < year
+Issue_50_Yield,forward_chaining_split_audit,1280,0,True,All 1280 rows satisfy train_years < test_year
+Issue_51_Production,forward_chaining_split_audit,1280,0,True,All 1280 rows satisfy train_years < year
+Issue_49_Area,pre_sowing_weather_horizon,14,0,True,All selected weather features strictly start with wact__rabi_prev__
+Issue_49_Area,future_perturbation_invariance,715,0,True,"Feature selection, StandardScaler, crop scales, and Climatology normals invariant under 2018/2019 perturbation"
+Issue_50_Yield,future_perturbation_invariance,715,0,True,"Feature selection, StandardScaler, crop scales, and Climatology normals invariant under 2018/2019 perturbation"
