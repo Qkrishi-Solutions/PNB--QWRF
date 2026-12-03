@@ -736,6 +736,7 @@ def run_insurance_classification(
     # ------------------------------------------------------------------
     classified_rows = []
     invalid_accounts = []
+    invalid_records = []
 
     for _, prow in portfolio.iterrows():
         account_number = str(prow.get("account number", "")).strip()
@@ -746,11 +747,11 @@ def run_insurance_classification(
 
         # Case: missing sidecar record
         if srow is None:
-            # No sidecar record for this portfolio account
-            # If crop_insurance_available is blank and no sidecar, treat as uninsured
-            # But per spec: "Missing sidecar record for a portfolio account" is a test case
-            # So we flag it as invalid/missing
             invalid_accounts.append(account_ref)
+            invalid_records.append({
+                "account_ref": account_ref,
+                "validation_reason": "missing_sidecar_record",
+            })
             continue
 
         crop_insurance = srow.get("crop_insurance_available", "") or ""
@@ -777,6 +778,10 @@ def run_insurance_classification(
         # Handle validation errors (status is None)
         if status is None:
             invalid_accounts.append(account_ref)
+            invalid_records.append({
+                "account_ref": account_ref,
+                "validation_reason": "missing_or_invalid_insurance_data",
+            })
             continue
 
         # Every successfully processed account receives exactly one status
@@ -793,16 +798,49 @@ def run_insurance_classification(
         )
 
     # ------------------------------------------------------------------
-    # Write output CSV
-    # ------------------------------------------------------------------
-    output_df = pd.DataFrame(classified_rows)
-    output_path = output_dir / "insurance_classification_v1.csv"
-    output_df.to_csv(output_path, index=False)
+    # Write classified insurance output
+    output_df = pd.DataFrame(
+        classified_rows,
+        columns=[
+            "account_ref",
+            "crop_insurance_available",
+            "insurance_start_date",
+            "insurance_end_date",
+            "reporting_date",
+            "insurance_status",
+            "insurance_30day_window_applied",
+        ],
+    )
+    output_df.to_csv(
+        output_dir / "insurance_classification_v1.csv",
+        index=False,
+    )
+
+    # Write invalid account validation report
+    invalid_df = pd.DataFrame(
+        invalid_records,
+        columns=["account_ref", "validation_reason"],
+    )
+    invalid_df.to_csv(
+        output_dir / "insurance_validation_report_v1.csv",
+        index=False,
+    )
+
+    # Account-level reconciliation
+    accounted_rows = len(classified_rows) + len(invalid_accounts)
+    unaccounted_rows = portfolio_rows - accounted_rows
+
+    reconciliation_status = (
+        "pass" if unaccounted_rows == 0 else "fail"
+    )
 
     return {
         "portfolio_rows": portfolio_rows,
         "classified_rows": len(classified_rows),
         "invalid_accounts": invalid_accounts,
-        "reconciliation_status": "pass",
+        "invalid_rows": len(invalid_records),
+        "accounted_rows": accounted_rows,
+        "unaccounted_rows": unaccounted_rows,
+        "reconciliation_status": reconciliation_status,
         "discrepancy_rupees": 0,
     }
